@@ -10,7 +10,8 @@ Food ordering over MCP: commerce backend, MCP server at `/mcp`, and the Genie we
 | Variable | Default |
 |---|---|
 | LLM_BASE_URL | https://api.groq.com/openai/v1 |
-| LLM_MODEL | llama-3.3-70b-versatile (check your provider still offers it) |
+| LLM_MODEL | openai/gpt-oss-120b (check your provider still offers it) |
+| LLM_FALLBACK_MODEL | openai/gpt-oss-20b (used automatically when the primary model returns 429) |
 | BASE_URL | http://localhost:8000 (set to the public URL when deployed) |
 | DB_PATH | genie.db |
 | ENFORCE_HOURS | unset (set 1 to close restaurants outside opening hours) |
