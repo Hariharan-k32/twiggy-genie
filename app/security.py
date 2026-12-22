@@ -31,9 +31,10 @@ class Guard:
         else:
             # No declared length (e.g. chunked upload): read the body here so the
             # limit cannot be bypassed, then replay it to the app.
+            original_receive = receive
             chunks = bytearray()
             while True:
-                message = await receive()
+                message = await original_receive()
                 if message["type"] != "http.request":
                     return
                 chunks.extend(message.get("body", b""))
@@ -48,7 +49,7 @@ class Guard:
                 if not replayed:
                     replayed = True
                     return {"type": "http.request", "body": body, "more_body": False}
-                return await receive()
+                return await original_receive()
 
             receive = replay
 
