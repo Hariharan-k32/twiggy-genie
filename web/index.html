@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twiggy Genie</title><link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<h1>Twiggy Genie</h1>
+<form id="auth">
+  <input id="email" type="email" placeholder="Email" autocomplete="username">
+  <input id="password" type="password" placeholder="Password (8+)" autocomplete="current-password">
+  <details><summary>New here? Profile for sign up</summary>
+    <select id="city"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option>
+      <option>Hyderabad</option><option>Chennai</option><option>Pune</option></select>
+    <select id="diet"><option value="veg">Veg</option><option value="nonveg">Non-veg</option>
+      <option value="jain">Jain</option><option value="eggetarian">Eggetarian</option></select>
+    <input id="allergens" placeholder="Allergens, e.g. peanut, dairy">
+    <input id="address" placeholder="Delivery address">
+    <input id="budget" type="number" value="500" placeholder="Budget ₹">
+  </details>
+  <button value="login">Log in</button> <button value="signup">Sign up</button>
+  <p id="error"></p>
+</form>
+<main id="app" hidden>
+  <section>
+    <div id="chat" aria-live="polite"></div>
+    <form id="send">
+      <input id="message" placeholder="Spicy veg under ₹300" maxlength="1000" autocomplete="off">
+      <button type="button" id="mic" title="Speak">🎤</button><button>Send</button>
+    </form>
+    <label><input type="checkbox" id="speak"> Read replies aloud</label>
+  </section>
+  <aside><h2>Cart</h2><div id="cart">Empty</div><h2>Orders</h2><div id="orders"></div>
+    <button id="logout">Log out</button></aside>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
