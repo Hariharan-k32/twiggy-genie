@@ -1,8 +1,11 @@
 """Email delivery for one-time login codes.
 
 All credentials come from environment variables. Choose one provider:
-  Resend: RESEND_API_KEY + MAIL_FROM
+  Resend: RESEND_API_KEY + MAIL_FROM (HTTPS, works on Render free)
+  Brevo:  BREVO_API_KEY + MAIL_FROM (HTTPS, works on Render free)
   SMTP:   SMTP_HOST (+ optional SMTP_PORT, SMTP_USER, SMTP_PASSWORD) + MAIL_FROM
+          (Render free web services block SMTP ports 25/465/587, so SMTP only
+          works on a paid Render instance or another host.)
 
 Verification codes are never logged. Errors raised here are safe to show to the
 user and never contain the code.
@@ -16,6 +19,7 @@ import sys
 import urllib.error
 import urllib.request
 from email.message import EmailMessage
+from email.utils import parseaddr
 
 
 class EmailError(Exception):
@@ -27,6 +31,8 @@ def provider() -> str | None:
     has_sender = bool(os.getenv("MAIL_FROM", "").strip())
     if has_sender and os.getenv("RESEND_API_KEY", "").strip():
         return "resend"
+    if has_sender and os.getenv("BREVO_API_KEY", "").strip():
+        return "brevo"
     if has_sender and os.getenv("SMTP_HOST", "").strip():
         return "smtp"
     return None
@@ -112,6 +118,36 @@ def _send_resend(to_email: str, code: str) -> None:
         raise EmailError("could not send the verification email; try again later") from None
 
 
+def _send_brevo(to_email: str, code: str) -> None:
+    api_key = os.getenv("BREVO_API_KEY", "").strip()
+    sender_name, sender_email = parseaddr(os.getenv("MAIL_FROM", "").strip())
+    if not sender_email:
+        raise EmailError("email verification is not configured")
+    payload = json.dumps({
+        "sender": {"name": sender_name or "Twiggy Genie", "email": sender_email},
+        "to": [{"email": to_email}],
+        "subject": "Your Twiggy Genie login code",
+        "textContent": message_text(code),
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        os.getenv("BREVO_API_URL", "https://api.brevo.com/v3/smtp/email").strip(),
+        data=payload,
+        method="POST",
+        headers={
+            "api-key": api_key,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "User-Agent": "TwiggyGenie/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            response.read()
+    except Exception as error:
+        _log_failure("brevo", error)
+        raise EmailError("could not send the verification email; try again later") from None
+
+
 def _send_smtp(to_email: str, code: str) -> None:
     host = os.getenv("SMTP_HOST", "").strip()
     user = os.getenv("SMTP_USER", "").strip()
@@ -148,6 +184,8 @@ def send_otp_email(to_email: str, code: str) -> None:
     kind = provider()
     if kind == "resend":
         _send_resend(to_email, code)
+    elif kind == "brevo":
+        _send_brevo(to_email, code)
     elif kind == "smtp":
         _send_smtp(to_email, code)
     else:

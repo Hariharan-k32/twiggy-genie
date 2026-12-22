@@ -17,17 +17,25 @@ Food ordering over MCP: commerce backend, MCP server at `/mcp`, and the Genie we
 | ENFORCE_HOURS | unset (set 1 to close restaurants outside opening hours) |
 | OTP_HASH_KEY | unset (an ephemeral per-process key is used; unused login codes then stop working after a restart) |
 | MAIL_FROM | unset (sender for login codes, e.g. `Twiggy Genie <login@example.com>`) |
-| RESEND_API_KEY | unset (Resend email provider for login codes; needs `MAIL_FROM`) |
+| RESEND_API_KEY | unset (Resend HTTPS email provider for login codes; needs `MAIL_FROM`) |
 | RESEND_API_URL | https://api.resend.com/emails |
-| SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASSWORD | unset / 587 / unset / unset (alternative SMTP provider; needs `MAIL_FROM`) |
+| BREVO_API_KEY | unset (Brevo HTTPS email provider for login codes; needs `MAIL_FROM`) |
+| BREVO_API_URL | https://api.brevo.com/v3/smtp/email |
+| SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASSWORD | unset / 587 / unset / unset (SMTP provider; needs `MAIL_FROM`; free Render services block SMTP ports) |
 | DEMO_UPI_ID | demo.twiggy@upi (placeholder payee for the demo payment QR; invalid values fall back to the default) |
 
 Gemini: `LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai`, `LLM_MODEL=<a Gemini model>`.
 
-Email login needs one provider configured with its keys from the environment: either
-`RESEND_API_KEY` + `MAIL_FROM`, or `SMTP_HOST` (+ optional `SMTP_PORT`, `SMTP_USER`,
-`SMTP_PASSWORD`) + `MAIL_FROM`. Without one, signup and login return 503
-("email verification is not configured on this server"). Codes are never logged or returned by the API.
+Email login needs one provider configured with its keys from the environment:
+`RESEND_API_KEY` + `MAIL_FROM`, `BREVO_API_KEY` + `MAIL_FROM`, or `SMTP_HOST`
+(+ optional `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`) + `MAIL_FROM`. Without one, signup
+and login return 503 ("email verification is not configured on this server"). Codes are never
+logged or returned by the API.
+
+**Render free web services block outbound SMTP ports 25, 465 and 587**, so Gmail SMTP cannot
+work on the free plan. Use an HTTPS provider there: Resend or Brevo. SMTP works on a paid
+Render instance. Resend's test sender only delivers to the Resend account owner's email until
+you verify a domain; Brevo lets you verify a single sender address and send to any recipient.
 
 ## Test token
     curl -X POST $BASE_URL/api/eval/token -H 'Content-Type: application/json' \
@@ -64,9 +72,9 @@ rule. `tests/test_evals.py` covers the remote eval checks.
 
 ## Deploy (Render)
 New > Blueprint > pick this repo. Set BASE_URL (your https URL) and LLM_API_KEY. To enable
-email OTP login also set the email provider keys above (`RESEND_API_KEY` + `MAIL_FROM`, or the
-`SMTP_*` variables + `MAIL_FROM`) and `OTP_HASH_KEY`; `DEMO_UPI_ID` is optional. Set secrets in
-the Render dashboard, never in the repo.
+email OTP login also set one email provider (`RESEND_API_KEY` or `BREVO_API_KEY` + `MAIL_FROM`;
+SMTP only on a paid instance) and `OTP_HASH_KEY`; `DEMO_UPI_ID` is optional. Set secrets in the
+Render dashboard, never in the repo.
 
 ## Evals
 Local mode: start the server, then in a second terminal with the same environment run

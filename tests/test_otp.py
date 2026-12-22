@@ -98,6 +98,39 @@ def test_signup_sends_hashed_code_and_issues_token_only_after_verification(mailb
     assert code not in captured.out and code not in captured.err
 
 
+def test_brevo_sends_the_code_over_https_with_a_verified_sender(monkeypatch):
+    captured = {}
+
+    class OkResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["headers"] = {key.lower(): value for key, value in request.header_items()}
+        captured["body"] = json.loads(request.data.decode())
+        return OkResponse()
+
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.setenv("BREVO_API_KEY", "brevo-secret-key")
+    monkeypatch.setenv("MAIL_FROM", "Twiggy Genie <sender@example.com>")
+    monkeypatch.setattr(mailer.urllib.request, "urlopen", fake_urlopen)
+
+    assert mailer.provider() == "brevo"
+    mailer.send_otp_email("person@example.com", "123456")
+    assert captured["url"] == "https://api.brevo.com/v3/smtp/email"
+    assert captured["headers"]["api-key"] == "brevo-secret-key"
+    assert captured["body"]["sender"] == {"name": "Twiggy Genie", "email": "sender@example.com"}
+    assert captured["body"]["to"] == [{"email": "person@example.com"}]
+    assert "123456" in captured["body"]["textContent"]
+
+
 def test_smtp_failure_logs_only_a_safe_reason(monkeypatch, capsys):
     class RejectedSMTP:
         def __init__(self, host, port, timeout):
