@@ -3,7 +3,7 @@
     Browser --SSE--> Genie agent --MCP (Streamable HTTP, user token)--> MCP tools --> shop.py --> SQLite / Postgres
     Claude / Cursor / Inspector --------------MCP-------------------------^
     Browser --REST--> app/web.py (cart, orders, payments, location, reorder, filters, groups) --> shop.py / rules.py / payments.py
-    Server --HTTPS--> Resend or SMTP (6-digit login code only)
+    Server --HTTPS--> email sender (webhook, Resend, Brevo or SMTP; 6-digit login code only)
     Server --local--> segno QR SVG, web/images food photos
 
 | File | Job |
@@ -17,7 +17,7 @@
 | app/db.py | SQLite locally / Postgres in production, schema and query API |
 | app/security.py | rate limits, size limit, security headers (strict CSP unchanged) |
 | app/otp.py | OTP challenge rules: hashed 6-digit code, 5-minute expiry, single use, 5 attempts, 60-second resend |
-| app/mailer.py | email delivery via Resend, Brevo or SMTP from environment variables; never logs codes; logs only safe failure categories |
+| app/mailer.py | email delivery via an HTTPS webhook, Resend, Brevo or SMTP from environment variables; never logs codes; logs only safe failure categories |
 | app/images.py | dish name to local representative photo mapping (placeholder fallback) |
 | app/payments.py | demo UPI link, local QR generation with `segno`, server-total demo payment state |
 | evals/run.py | 40-intent eval runner in local (in-process) mode and remote (public web API) mode |
@@ -70,7 +70,7 @@
   HMAC-SHA256 hash keyed by `OTP_HASH_KEY` (ephemeral fallback), expire in 300 s, are consumed on
   first correct verify, allow 5 wrong attempts and have a 60 s resend wait. Starting/resent
   challenges invalidate older unused codes; resend resets attempts and replaces the code. Email
-  credentials come only from environment variables (Resend, Brevo or SMTP). Missing provider → 503;
+  credentials come only from environment variables (HTTPS webhook, Resend, Brevo or SMTP). Missing provider → 503;
   signup rolls back the new user if the email fails. `/api/eval/token` and all 8 MCP tools still
   need no OTP or payment.
 - **Demo UPI payment (feature 9):** `payments` table stores one row per order (server order total,
@@ -95,10 +95,10 @@
   (browser location updates lat/lng when the user opts in).
 - Group panels refresh by polling every 12 seconds (no websocket/SSE for group state), and
   expired/confirmed group rows are kept for history rather than deleted.
-- Email OTP login only works when an email provider is configured on the server (Resend, Brevo
+- Email OTP login only works when an email provider is configured on the server (HTTPS webhook, Resend, Brevo
   or SMTP keys above). Locally or on a deployment without those keys, signup/login return 503;
   MCP and eval tokens still work. Render free web services block outbound SMTP ports, so use an
-  HTTPS provider (Resend or Brevo) there; SMTP needs a paid instance. The mailer logs only a
+  HTTPS provider (webhook, Resend or Brevo) there; SMTP needs a paid instance. The mailer logs only a
   safe failure category (for example `HTTP 403` or `authentication rejected (535)`), never a code,
   password, recipient or raw exception text.
 - The QR endpoint is readable by anyone holding the unguessable per-payment token, because an

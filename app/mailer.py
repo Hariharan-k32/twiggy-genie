@@ -1,6 +1,9 @@
 """Email delivery for one-time login codes.
 
 All credentials come from environment variables. Choose one provider:
+  Webhook: EMAIL_WEBHOOK_URL (+ optional EMAIL_WEBHOOK_TOKEN) (HTTPS, works on
+           Render free). Any HTTPS endpoint that accepts the JSON body
+           {"token", "to", "subject", "text"} and answers {"ok": true}.
   Resend: RESEND_API_KEY + MAIL_FROM (HTTPS, works on Render free)
   Brevo:  BREVO_API_KEY + MAIL_FROM (HTTPS, works on Render free)
   SMTP:   SMTP_HOST (+ optional SMTP_PORT, SMTP_USER, SMTP_PASSWORD) + MAIL_FROM
@@ -28,6 +31,8 @@ class EmailError(Exception):
 
 def provider() -> str | None:
     """Which email provider is configured, or None when keys are missing."""
+    if os.getenv("EMAIL_WEBHOOK_URL", "").strip():
+        return "webhook"
     has_sender = bool(os.getenv("MAIL_FROM", "").strip())
     if has_sender and os.getenv("RESEND_API_KEY", "").strip():
         return "resend"
@@ -89,6 +94,45 @@ def _log_failure(provider_name: str, error: Exception) -> None:
     Never logs the code, password, recipient, sender or the raw exception text."""
     print(f"email delivery failed ({provider_name}): {_safe_reason(error)}",
           file=sys.stderr, flush=True)
+
+
+def _send_webhook(to_email: str, code: str) -> None:
+    """POST the code to an HTTPS endpoint (for example a Google Apps Script web app).
+
+    The endpoint gets {"token", "to", "subject", "text"} and answers {"ok": true}.
+    """
+    url = os.getenv("EMAIL_WEBHOOK_URL", "").strip()
+    token = os.getenv("EMAIL_WEBHOOK_TOKEN", "").strip()
+    if not url:
+        raise EmailError("email verification is not configured")
+    payload = json.dumps({
+        "token": token,
+        "to": to_email,
+        "subject": "Your Twiggy Genie login code",
+        "text": message_text(code),
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=payload,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "TwiggyGenie/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            raw = response.read()
+    except Exception as error:
+        _log_failure("webhook", error)
+        raise EmailError("could not send the verification email; try again later") from None
+    try:
+        result = json.loads(raw.decode("utf-8") or "{}")
+    except ValueError:
+        result = {}
+    if isinstance(result, dict) and result.get("ok") is False:
+        _log_failure("webhook", RuntimeError("endpoint reported failure"))
+        raise EmailError("could not send the verification email; try again later")
 
 
 def _send_resend(to_email: str, code: str) -> None:
@@ -182,7 +226,9 @@ def _send_smtp(to_email: str, code: str) -> None:
 def send_otp_email(to_email: str, code: str) -> None:
     """Send the code to the user's email using environment-configured credentials."""
     kind = provider()
-    if kind == "resend":
+    if kind == "webhook":
+        _send_webhook(to_email, code)
+    elif kind == "resend":
         _send_resend(to_email, code)
     elif kind == "brevo":
         _send_brevo(to_email, code)

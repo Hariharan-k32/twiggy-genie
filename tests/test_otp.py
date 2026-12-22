@@ -98,6 +98,60 @@ def test_signup_sends_hashed_code_and_issues_token_only_after_verification(mailb
     assert code not in captured.out and code not in captured.err
 
 
+def test_webhook_provider_posts_the_code_over_https(monkeypatch):
+    captured = {}
+
+    class OkResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b'{"ok": true}'
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        captured["body"] = json.loads(request.data.decode())
+        return OkResponse()
+
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.delenv("BREVO_API_KEY", raising=False)
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    monkeypatch.setenv("EMAIL_WEBHOOK_URL", "https://script.google.com/macros/s/abc/exec")
+    monkeypatch.setenv("EMAIL_WEBHOOK_TOKEN", "hook-secret")
+    monkeypatch.setattr(mailer.urllib.request, "urlopen", fake_urlopen)
+
+    assert mailer.provider() == "webhook"
+    mailer.send_otp_email("person@example.com", "246810")
+    assert captured["url"] == "https://script.google.com/macros/s/abc/exec"
+    assert captured["body"]["token"] == "hook-secret"
+    assert captured["body"]["to"] == "person@example.com"
+    assert "246810" in captured["body"]["text"]
+
+
+def test_webhook_failure_is_reported_as_email_error(monkeypatch):
+    class FailResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b'{"ok": false, "error": "quota"}'
+
+    monkeypatch.setenv("EMAIL_WEBHOOK_URL", "https://script.google.com/macros/s/abc/exec")
+    monkeypatch.setattr(
+        mailer.urllib.request, "urlopen",
+        lambda request, timeout: FailResponse(),
+    )
+
+    with pytest.raises(mailer.EmailError):
+        mailer.send_otp_email("person@example.com", "135790")
+
+
 def test_brevo_sends_the_code_over_https_with_a_verified_sender(monkeypatch):
     captured = {}
 
