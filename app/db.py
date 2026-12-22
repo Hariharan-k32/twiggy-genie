@@ -33,6 +33,11 @@ CREATE TABLE IF NOT EXISTS group_members(group_id TEXT, user_id INT, joined_at R
   PRIMARY KEY(group_id, user_id));
 CREATE TABLE IF NOT EXISTS group_items(group_id TEXT, user_id INT, dish_id TEXT, quantity INT,
   PRIMARY KEY(group_id, user_id, dish_id));
+CREATE TABLE IF NOT EXISTS otp_challenges(id TEXT PRIMARY KEY, user_id INT, email TEXT,
+  code_hash TEXT, created_at REAL, expires_at REAL, resend_at REAL,
+  attempts INT DEFAULT 0, used INT DEFAULT 0);
+CREATE TABLE IF NOT EXISTS payments(order_id INT PRIMARY KEY, user_id INT, amount INT,
+  status TEXT DEFAULT 'PENDING', upi_id TEXT, qr_token TEXT, created_at REAL, paid_at REAL);
 """
 
 PG_SCHEMA = """
@@ -56,6 +61,11 @@ CREATE TABLE IF NOT EXISTS group_members(group_id TEXT, user_id INT, joined_at D
   PRIMARY KEY(group_id, user_id));
 CREATE TABLE IF NOT EXISTS group_items(group_id TEXT, user_id INT, dish_id TEXT, quantity INT,
   PRIMARY KEY(group_id, user_id, dish_id));
+CREATE TABLE IF NOT EXISTS otp_challenges(id TEXT PRIMARY KEY, user_id INT, email TEXT,
+  code_hash TEXT, created_at DOUBLE PRECISION, expires_at DOUBLE PRECISION, resend_at DOUBLE PRECISION,
+  attempts INT DEFAULT 0, used INT DEFAULT 0);
+CREATE TABLE IF NOT EXISTS payments(order_id INT PRIMARY KEY, user_id INT, amount INT,
+  status TEXT DEFAULT 'PENDING', upi_id TEXT, qr_token TEXT, created_at DOUBLE PRECISION, paid_at DOUBLE PRECISION);
 """
 
 if IS_POSTGRES:

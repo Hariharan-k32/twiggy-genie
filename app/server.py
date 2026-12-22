@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from app import auth, db, shop
+from app import auth, db, mailer, otp, shop
 from app import web
 from app.security import Guard
 from app.rules import ShopError
@@ -168,21 +168,88 @@ async def eval_token(request: Request):
     return await _json(request, lambda b: {"token": auth.issue_token(auth.create_user(b))})
 
 
+async def _otp_json(request: Request, handler):
+    """Like _json, but keeps OTP status codes (429 + Retry-After) and 503 for email outages.
+    Nothing here ever includes the one-time code in a response, header or log line."""
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError
+        return JSONResponse(handler(body))
+    except otp.OTPError as error:
+        headers = {"Retry-After": str(error.retry_after)} if error.retry_after else None
+        return JSONResponse({"error": str(error)}, status_code=error.status_code, headers=headers)
+    except mailer.EmailError as error:
+        return JSONResponse({"error": str(error)}, status_code=503)
+    except ShopError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError):
+        return JSONResponse({"error": "bad request"}, status_code=400)
+
+
+def _require_mailer() -> None:
+    if not mailer.is_configured():
+        raise mailer.EmailError("email verification is not configured on this server")
+
+
 @mcp.custom_route("/api/signup", methods=["POST"])
 async def signup(request: Request):
     def handle(body):
-        email, password = body["email"].strip().lower(), body["password"]
+        email, password = str(body["email"]).strip().lower(), str(body["password"])
         if len(password) < 8 or "@" not in email:
             raise ShopError("need a valid email and a password of 8+ characters")
         if db.one("SELECT 1 FROM users WHERE email=?", email):
             raise ShopError("email already registered")
-        return {"token": auth.issue_token(auth.create_user(body, email, password))}
-    return await _json(request, handle)
+        _require_mailer()
+        user_id = auth.create_user(body, email, password)
+        try:
+            public, code, to_email = otp.start_challenge(user_id, email)
+            mailer.send_otp_email(to_email, code)
+        except mailer.EmailError:
+            # Do not leave a half-created account behind if the code could not be sent.
+            db.run("DELETE FROM otp_challenges WHERE user_id=?", user_id)
+            db.run("DELETE FROM users WHERE id=?", user_id)
+            raise
+        return public
+    return await _otp_json(request, handle)
 
 
 @mcp.custom_route("/api/login", methods=["POST"])
 async def login(request: Request):
-    return await _json(request, lambda b: {"token": auth.login(b["email"].strip().lower(), b["password"])})
+    def handle(body):
+        email, password = str(body["email"]).strip().lower(), str(body["password"])
+        user_id = auth.check_password(email, password)  # password is checked before any code is sent
+        _require_mailer()
+        public, code, to_email = otp.start_challenge(user_id, email)
+        try:
+            mailer.send_otp_email(to_email, code)
+        except mailer.EmailError:
+            otp.cancel_challenge(public["challenge_id"])
+            raise
+        return public
+    return await _otp_json(request, handle)
+
+
+@mcp.custom_route("/api/otp/verify", methods=["POST"])
+async def otp_verify(request: Request):
+    def handle(body):
+        user_id = otp.verify_challenge(str(body["challenge_id"]), str(body["code"]))
+        return {"token": auth.issue_token(user_id)}
+    return await _otp_json(request, handle)
+
+
+@mcp.custom_route("/api/otp/resend", methods=["POST"])
+async def otp_resend(request: Request):
+    def handle(body):
+        _require_mailer()
+        public, code, to_email = otp.resend_challenge(str(body["challenge_id"]))
+        try:
+            mailer.send_otp_email(to_email, code)
+        except mailer.EmailError:
+            otp.cancel_challenge(public["challenge_id"])
+            raise
+        return public
+    return await _otp_json(request, handle)
 
 
 db.init()

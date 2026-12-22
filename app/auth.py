@@ -52,10 +52,11 @@ def user_for_token(token: str) -> int | None:
     return row["user_id"] if row else None
 
 
-def login(email: str, password: str) -> str:
+def check_password(email: str, password: str) -> int:
+    """Check email + password and return the user id. Callers then start the email OTP step."""
     row = db.one("SELECT id, password FROM users WHERE email=?", email)
     if row and row["password"]:
         salt = bytes.fromhex(row["password"].split("$")[0])
         if secrets.compare_digest(_hash_password(password, salt), row["password"]):
-            return issue_token(row["id"])
+            return int(row["id"])
     raise ShopError("wrong email or password")

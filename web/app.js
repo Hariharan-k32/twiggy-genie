@@ -12,6 +12,8 @@
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem("token");
 let authMode = "login";
+let otpState = null;
+let activePayment = null;
 let busy = false;
 let cartBusy = false;
 let profile = null;
@@ -159,9 +161,152 @@ function syncAllergenChips() {
   });
 }
 
+function stopOtpTimer() {
+  if (otpState && otpState.timer) clearInterval(otpState.timer);
+  if (otpState) otpState.timer = null;
+}
+
+function updateOtpTimers() {
+  if (!otpState) return;
+  const now = Date.now();
+  const resendLeft = Math.max(0, Math.ceil((otpState.resendAt - now) / 1000));
+  const expiresLeft = Math.max(0, Math.ceil((otpState.expiresAt - now) / 1000));
+  const resend = $("otpResend");
+  resend.disabled = resendLeft > 0;
+  resend.textContent = resendLeft > 0 ? `Resend code in ${resendLeft}s` : "Resend code";
+  const base = `We sent a 6-digit code to ${otpState.email}.`;
+  $("otpSent").textContent = expiresLeft > 0
+    ? `${base} It expires in ${Math.floor(expiresLeft / 60)}:${String(expiresLeft % 60).padStart(2, "0")} and works once.`
+    : `${base} That code has expired — resend it or start again.`;
+}
+
+function showOtpStep(data) {
+  stopOtpTimer();
+  otpState = {
+    challengeId: data.challenge_id,
+    email: data.email || "your email",
+    expiresAt: Date.now() + (Number(data.expires_in_seconds) || 300) * 1000,
+    resendAt: Date.now() + (Number(data.resend_after_seconds) || 60) * 1000,
+    wasSignup: authMode === "signup",
+    timer: null,
+  };
+  $("otpCode").value = "";
+  $("otpError").textContent = "";
+  $("otpForm").hidden = false;
+  $("auth").hidden = true;
+  $("authTabs").hidden = true;
+  $("authTitle").textContent = "Check your email";
+  $("authSubtitle").textContent = authMode === "signup"
+    ? "Your account is ready — verify your email to start ordering."
+    : "Enter the code we emailed you to finish logging in.";
+  otpState.timer = setInterval(updateOtpTimers, 1000);
+  updateOtpTimers();
+  $("otpCode").focus();
+}
+
+async function finishLogin(newToken, wasSignup) {
+  if (!newToken) { $("otpError").textContent = "Could not finish logging in. Please try again."; return; }
+  stopOtpTimer();
+  otpState = null;
+  token = newToken;
+  sessionStorage.setItem("token", token);
+  $("auth").reset();
+  $("otpForm").reset();
+  $("otpForm").hidden = true;
+  $("auth").hidden = false;
+  $("authTabs").hidden = false;
+  $("error").textContent = "";
+  $("otpError").textContent = "";
+  syncAllergenChips();
+  setAuthMode("login");
+  await show();
+  toast(wasSignup ? "Welcome to Twiggy Genie! 🎉" : "Welcome back! 👋", "success");
+}
+
 function bindAuth() {
   $("tabLogin").addEventListener("click", () => setAuthMode("login"));
   $("tabSignup").addEventListener("click", () => setAuthMode("signup"));
+
+  $("otpCode").addEventListener("input", () => {
+    $("otpCode").value = $("otpCode").value.replace(/\D/g, "").slice(0, 6);
+  });
+
+  $("otpForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!otpState) return;
+    const code = $("otpCode").value.trim();
+    const error = $("otpError");
+    error.textContent = "";
+    if (!/^\d{6}$/.test(code)) {
+      error.textContent = "Enter the 6-digit code from your email.";
+      $("otpCode").focus();
+      return;
+    }
+    const verify = $("otpVerify");
+    const label = verify.textContent;
+    verify.disabled = true;
+    verify.textContent = "Verifying…";
+    try {
+      const response = await api("/api/otp/verify", { challenge_id: otpState.challengeId, code });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        error.textContent = data.error || "Could not verify that code.";
+        $("otpCode").value = "";
+        $("otpCode").focus();
+        return;
+      }
+      await finishLogin(data.token, otpState.wasSignup);
+    } catch (_) {
+      error.textContent = "Network error. Check your connection and try again.";
+    } finally {
+      verify.disabled = false;
+      verify.textContent = label;
+    }
+  });
+
+  $("otpResend").addEventListener("click", async () => {
+    if (!otpState) return;
+    const button = $("otpResend");
+    const error = $("otpError");
+    error.textContent = "";
+    button.disabled = true;
+    try {
+      const response = await api("/api/otp/resend", { challenge_id: otpState.challengeId });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const retry = Number(response.headers.get("Retry-After"));
+        if (response.status === 429 && Number.isFinite(retry) && retry > 0) {
+          otpState.resendAt = Date.now() + retry * 1000;
+        }
+        error.textContent = data.error || "Could not resend the code.";
+        updateOtpTimers();
+        return;
+      }
+      otpState.challengeId = data.challenge_id || otpState.challengeId;
+      otpState.email = data.email || otpState.email;
+      otpState.expiresAt = Date.now() + (Number(data.expires_in_seconds) || 300) * 1000;
+      otpState.resendAt = Date.now() + (Number(data.resend_after_seconds) || 60) * 1000;
+      $("otpCode").value = "";
+      updateOtpTimers();
+      toast("A new code is on its way. Check your inbox.", "success");
+      $("otpCode").focus();
+    } catch (_) {
+      error.textContent = "Network error. Check your connection and try again.";
+      updateOtpTimers();
+    }
+  });
+
+  $("otpBack").addEventListener("click", () => {
+    stopOtpTimer();
+    otpState = null;
+    $("otpForm").reset();
+    $("otpForm").hidden = true;
+    $("auth").hidden = false;
+    $("authTabs").hidden = false;
+    $("password").value = "";
+    setAuthMode(authMode);
+    $("email").focus();
+  });
 
   $("allergens").addEventListener("input", syncAllergenChips);
   document.querySelectorAll(".chip-toggle").forEach((btn) => {
@@ -220,13 +365,15 @@ function bindAuth() {
         error.textContent = data.error || "Something went wrong. Please try again.";
         return;
       }
-      token = data.token;
-      sessionStorage.setItem("token", token);
-      const wasSignup = authMode === "signup";
-      $("auth").reset();
-      syncAllergenChips();
-      await show();
-      toast(wasSignup ? "Welcome to Twiggy Genie! 🎉" : "Welcome back! 👋", "success");
+      if (data.otp_required && data.challenge_id) {
+        showOtpStep(data);
+        return;
+      }
+      if (data.token) {
+        await finishLogin(data.token, authMode === "signup");
+        return;
+      }
+      error.textContent = "Something went wrong. Please try again.";
     } catch (_) {
       error.textContent = "Network error. Check your connection and try again.";
     } finally {
@@ -238,12 +385,20 @@ function bindAuth() {
 
 // ---------- app shell ----------
 function showAuth() {
+  stopOtpTimer();
+  otpState = null;
+  $("otpForm").hidden = true;
+  $("otpForm").reset();
+  $("auth").hidden = false;
+  $("authTabs").hidden = false;
+  setAuthMode("login");
   $("app").hidden = true;
   $("authView").hidden = false;
   $("userChip").hidden = true;
 }
 
 function forceLogout(message) {
+  closePayment();
   token = null;
   sessionStorage.removeItem("token");
   busy = false;
@@ -310,6 +465,75 @@ function renderProfile(p) {
   $("userChip").textContent = `${p.city} · ${DIET_LABELS[p.diet] || p.diet}`;
 }
 
+const PLACEHOLDER_IMAGE = "/images/placeholder.svg";
+
+function safeImagePath(value) {
+  return typeof value === "string" && /^\/images\/[a-z0-9_]+\.(?:jpg|jpeg|png|svg)$/.test(value)
+    ? value : PLACEHOLDER_IMAGE;
+}
+
+function createFoodPhoto(dish) {
+  const wrap = el("div", "food-photo");
+  const img = document.createElement("img");
+  img.src = safeImagePath(dish.image);
+  img.alt = `${dish.name} — representative image`;
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.addEventListener("error", () => {
+    if (img.getAttribute("src") !== PLACEHOLDER_IMAGE) img.src = PLACEHOLDER_IMAGE;
+  });
+  wrap.append(img, el("span", "food-rep", "Representative image"));
+  return wrap;
+}
+
+async function addDishToCart(dish, button) {
+  if (button.disabled) return;
+  button.disabled = true;
+  const label = button.textContent;
+  button.textContent = "Adding…";
+  try {
+    const response = await api("/api/cart/item", { dish_id: dish.dish_id, quantity: 1, mode: "add" });
+    const result = await response.json().catch(() => ({}));
+    if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+    if (!response.ok) { toast(result.error || "Could not add that dish.", "error"); return; }
+    showCart(result);
+    toast(`${dish.name} added to your cart.`, "success");
+  } catch (_) {
+    toast("Network error while adding to cart.", "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
+function foodCard(dish, options = {}) {
+  const card = el("article", "food-card");
+  card.append(createFoodPhoto(dish));
+  const body = el("div", "food-body");
+  body.append(el("h4", "food-name", dish.name));
+  body.append(el("p", "food-restaurant", dish.restaurant || ""));
+  const meta = el("div", "food-meta");
+  meta.append(el("span", "food-price", `₹${dish.price}`));
+  meta.append(el("span", "", `⏱️ ${dish.eta_minutes} min`));
+  meta.append(el("span", "", `⭐ ${dish.rating}`));
+  if (dish.spice_level >= 4) meta.append(el("span", "food-spicy", "🌶️ spicy"));
+  body.append(meta);
+  const actions = el("div", "food-actions");
+  if (options.askPrompt) {
+    const ask = el("button", "btn ghost small food-ask", "Ask Genie");
+    ask.type = "button";
+    ask.dataset.prompt = options.askPrompt;
+    actions.append(ask);
+  }
+  const add = el("button", "btn primary small food-add", "Add");
+  add.type = "button";
+  add.addEventListener("click", () => addDishToCart(dish, add));
+  actions.append(add);
+  body.append(actions);
+  card.append(body);
+  return card;
+}
+
 async function loadSuggestions() {
   try {
     const response = await api("/api/suggestions");
@@ -319,16 +543,11 @@ async function loadSuggestions() {
     wrap.textContent = "";
     const label = data.label || "For you";
     $("mealLabel").textContent = `${MEAL_ICONS[data.meal] || "✨"} ${label} picks`;
-    (data.suggestions || []).forEach((item, index) => {
-      const button = el("button", "suggestion");
-      button.type = "button";
-      button.dataset.prompt = item.prompt;
-      button.textContent = `${index === 0 ? "⭐" : "🍽️"} ${item.name} · ₹${item.price} · ${item.restaurant}`;
-      button.title = `${item.eta_minutes} min · rating ${item.rating}`;
-      wrap.append(button);
+    (data.suggestions || []).forEach((item) => {
+      wrap.append(foodCard(item, { askPrompt: item.prompt }));
     });
     if (data.surprise_prompt) {
-      const surprise = el("button", "suggestion");
+      const surprise = el("button", "suggestion surprise-chip");
       surprise.type = "button";
       surprise.dataset.prompt = data.surprise_prompt;
       surprise.textContent = "🎲 Surprise me";
@@ -342,41 +561,18 @@ const activeFilters = new Set();
 function renderFilterBubble(data) {
   const labels = (data.filters || []).map((f) => f.label).join(" + ");
   const dishes = data.dishes || [];
-  const msg = el("div", "msg bot");
+  const msg = el("div", "msg bot filter-msg");
   const avatar = el("div", "avatar", "🧞");
   avatar.setAttribute("aria-hidden", "true");
   const bubble = el("div", "bubble filter-bubble");
   bubble.append(el("div", "filter-result-title", `⚡ ${labels || "Filters"} · ${dishes.length} safe dish${dishes.length === 1 ? "" : "es"}`));
   if (!dishes.length) {
     bubble.append(el("p", "muted", "No dishes match all of those filters right now. Try removing one."));
+  } else {
+    const grid = el("div", "food-grid");
+    dishes.forEach((dish) => grid.append(foodCard(dish)));
+    bubble.append(grid);
   }
-  dishes.forEach((dish) => {
-    const row = el("div", "filter-dish");
-    const info = el("div", "filter-dish-info");
-    info.append(el("span", "filter-dish-name", dish.name));
-    const spice = dish.spice_level >= 4 ? " · 🌶️ spicy" : "";
-    info.append(el("span", "filter-dish-meta", `${dish.restaurant} · ₹${dish.price} · ${dish.eta_minutes} min · ⭐ ${dish.rating}${spice}`));
-    const add = el("button", "btn primary small filter-add", "Add");
-    add.type = "button";
-    add.addEventListener("click", async () => {
-      if (add.disabled) return;
-      add.disabled = true;
-      try {
-        const response = await api("/api/cart/item", { dish_id: dish.dish_id, quantity: 1, mode: "add" });
-        const result = await response.json().catch(() => ({}));
-        if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
-        if (!response.ok) { toast(result.error || "Could not add that dish.", "error"); return; }
-        showCart(result);
-        toast(`${dish.name} added to your cart.`, "success");
-      } catch (_) {
-        toast("Network error while adding to cart.", "error");
-      } finally {
-        add.disabled = false;
-      }
-    });
-    row.append(info, add);
-    bubble.append(row);
-  });
   msg.append(avatar, bubble);
   $("chat").append(msg);
   scrollChat();
@@ -541,7 +737,129 @@ function orderCard(order) {
     bottom.append(cancel);
   }
   card.append(bottom);
+
+  if (order.status !== "CANCELLED") {
+    const paid = order.payment_status === "DEMO_PAID";
+    const payRow = el("div", "order-pay-row");
+    payRow.append(el("span", `pay-tag${paid ? " is-paid" : ""}`,
+      paid ? "Demo paid" : "Payment pending (demo)"));
+    const pay = el("button", "btn ghost small order-pay-btn", paid ? "View demo UPI" : "Pay (demo UPI)");
+    pay.type = "button";
+    pay.dataset.payOrder = String(order.order_id);
+    payRow.append(pay);
+    card.append(payRow);
+  }
   return card;
+}
+
+function renderPayment(info) {
+  $("payTitle").textContent = `Pay for order #${info.order_id} (demo)`;
+  $("payOrder").textContent = `Order #${info.order_id} · server-calculated total`;
+  $("payAmount").textContent = `₹${info.amount}`;
+  $("payError").textContent = "";
+  const paid = info.status === "DEMO_PAID";
+  const status = $("payStatus");
+  status.textContent = info.cancelled
+    ? "Order cancelled — no payment needed"
+    : (info.status_label || "Payment pending (demo)");
+  status.classList.toggle("is-paid", paid);
+
+  $("payUpiId").textContent = `${info.upi_id} (placeholder)`;
+  const link = $("payUpiLink");
+  if (!paid && !info.cancelled && typeof info.upi_link === "string" && info.upi_link.startsWith("upi://pay?")) {
+    link.href = info.upi_link;
+    link.classList.remove("is-disabled");
+    link.removeAttribute("aria-disabled");
+    link.tabIndex = 0;
+  } else {
+    link.removeAttribute("href");
+    link.classList.add("is-disabled");
+    link.setAttribute("aria-disabled", "true");
+    link.tabIndex = -1;
+  }
+
+  const simulate = $("paySimulate");
+  simulate.disabled = paid || Boolean(info.cancelled);
+  simulate.textContent = paid ? "Demo paid ✓" : "Simulate payment";
+
+  const qr = $("payQr");
+  if (typeof info.qr_url === "string" && info.qr_url.startsWith("/api/payments/qr/")) {
+    qr.src = info.qr_url;
+    qr.hidden = false;
+  } else {
+    qr.removeAttribute("src");
+    qr.hidden = true;
+  }
+}
+
+async function openPayment(orderId) {
+  if (!orderId) return;
+  try {
+    const response = await api(`/api/orders/${encodeURIComponent(orderId)}/payment`);
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+    if (!response.ok) { toast(data.error || "Could not load the demo payment panel.", "error"); return; }
+    activePayment = data;
+    renderPayment(data);
+    $("payModal").hidden = false;
+    $("paySimulate").focus();
+  } catch (_) {
+    toast("Network error while loading the demo payment panel.", "error");
+  }
+}
+
+function closePayment() {
+  const modal = $("payModal");
+  if (!modal || modal.hidden) return;
+  modal.hidden = true;
+  activePayment = null;
+  $("payError").textContent = "";
+  $("payQr").removeAttribute("src");
+}
+
+async function simulatePayment() {
+  if (!activePayment || activePayment.status === "DEMO_PAID" || activePayment.cancelled) return;
+  const button = $("paySimulate");
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = "Simulating…";
+  $("payError").textContent = "";
+  try {
+    const response = await api(`/api/orders/${encodeURIComponent(activePayment.order_id)}/payment/simulate`, {});
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+    if (!response.ok) {
+      $("payError").textContent = data.error || "Could not simulate the payment.";
+      return;
+    }
+    activePayment = data;
+    renderPayment(data);
+    const order = ordersState.get(data.order_id);
+    if (order) {
+      order.payment_status = data.status;
+      order.payment_label = data.status_label;
+      renderOrders();
+    }
+    toast("Marked as Demo paid — no real money moved.", "success");
+  } catch (_) {
+    $("payError").textContent = "Network error. Please try again.";
+  } finally {
+    if (activePayment && activePayment.status !== "DEMO_PAID") {
+      button.disabled = false;
+      button.textContent = "Simulate payment";
+    }
+  }
+}
+
+function bindPayment() {
+  $("payClose").addEventListener("click", closePayment);
+  $("payModal").addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.matches("[data-pay-close]")) closePayment();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !$("payModal").hidden) closePayment();
+  });
+  $("paySimulate").addEventListener("click", simulatePayment);
 }
 
 function updateOrderStatus(orderId, status) {
@@ -652,6 +970,11 @@ function bindLocation() {
 
 function bindOrders() {
   $("orders").addEventListener("click", async (event) => {
+    const payButton = event.target.closest(".order-pay-btn");
+    if (payButton) {
+      openPayment(Number(payButton.dataset.payOrder));
+      return;
+    }
     const button = event.target.closest(".cancel-btn");
     if (!button) return;
     const orderId = Number(button.dataset.order);
@@ -948,6 +1271,7 @@ function renderGroup(g) {
       if (data) {
         toast(`Group order #${data.order_id} placed! 🎉`, "success");
         refreshOrders();
+        if (data.order_id) openPayment(data.order_id);
         await loadGroup(g.group_id, true);
       } else {
         confirm.disabled = false;
@@ -1245,6 +1569,7 @@ async function sendMessage(rawText) {
       } else if (event.type === "order") {
         showCart({ items: [] });
         refreshOrders();
+        openPayment(event.order_id);
         toast(`Order #${event.order_id} placed! 🎉`, "success");
       }
       scrollChat();
@@ -1274,7 +1599,7 @@ function bindChat() {
   });
 
   $("suggestions").addEventListener("click", (event) => {
-    const button = event.target.closest(".suggestion");
+    const button = event.target.closest("[data-prompt]");
     if (!button) return;
     sendMessage(button.dataset.prompt || button.textContent);
   });
@@ -1351,6 +1676,7 @@ function init() {
   bindAuth();
   bindChat();
   bindOrders();
+  bindPayment();
   bindLocation();
   bindFilters();
   bindGroup();

@@ -7,6 +7,7 @@ import time
 from datetime import datetime
 
 from app import db
+from app.images import dish_image
 from app.rules import (HIGH_VALUE_LIMIT, IST, MEAL_KEYWORDS, MEAL_LABELS, ShopError,
                        diet_allows, distance_km, eta_minutes, is_open, meal_for_hour)
 
@@ -135,6 +136,7 @@ def meal_suggestions(user_id: int, hour: int | None = None) -> dict:
         picks.append({"dish_id": dish["id"], "name": dish["name"], "price": dish["price"],
                       "restaurant": dish["restaurant"], "rating": dish["rating"],
                       "spice_level": dish["spice_level"], "eta_minutes": view["eta_minutes"],
+                      "image": dish_image(dish["name"], dish["veg_type"]),
                       "prompt": f"Order {dish['name']} from {dish['restaurant']} for {meal}"})
         if len(picks) == 4:
             break
@@ -178,7 +180,8 @@ def quick_filter(user_id: int, keys: list[str]) -> dict:
             if item["rating"] < limits["min_rating"]:
                 continue
             seen.add(item["dish_id"])
-            picks.append({**item, "restaurant": group["name"]})
+            picks.append({**item, "restaurant": group["name"],
+                          "image": dish_image(item["name"], item["veg_type"])})
             if len(picks) == 8:
                 break
         if len(picks) == 8:
@@ -390,7 +393,8 @@ def group_menu(user_id: int, group_id: str) -> dict:
             continue
         dishes.append({"dish_id": dish["id"], "name": dish["name"], "price": dish["price"],
                        "veg_type": dish["veg_type"], "spice_level": dish["spice_level"],
-                       "rating": dish["rating"]})
+                       "rating": dish["rating"],
+                       "image": dish_image(dish["name"], dish["veg_type"])})
     return {"group_id": group_id, "dishes": dishes, "hidden_for_group_safety": len(rows) - len(dishes)}
 
 

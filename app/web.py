@@ -1,12 +1,13 @@
 """Routes for the Genie web app: chat stream, cart, live order tracking, static files."""
 import asyncio
 import json
+import re
 from pathlib import Path
 
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, StreamingResponse
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from app import agent, auth, db, shop
+from app import agent, auth, db, payments, shop
 from app.rules import ShopError
 
 WEB = Path(__file__).resolve().parent.parent / "web"
@@ -34,6 +35,20 @@ def sse(event: dict) -> str:
 
 async def static(request: Request):
     return FileResponse(WEB / FILES[request.url.path])
+
+
+IMAGE_NAME = re.compile(r"^[a-z0-9_]+\.(?:jpg|jpeg|png|svg)$")
+
+
+async def image_file(request: Request):
+    """Serve only the credited local food photos (no path traversal, no remote URLs)."""
+    name = request.path_params["filename"]
+    if not IMAGE_NAME.fullmatch(name):
+        return JSONResponse({"error": "not found"}, 404)
+    path = WEB / "images" / name
+    if not path.is_file():
+        return JSONResponse({"error": "not found"}, 404)
+    return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
 
 
 def cart_with_restaurant(user_id: int) -> dict:
@@ -249,12 +264,50 @@ async def orders(request: Request):
     if not rows:
         return JSONResponse({"orders": []})
     names = {r["id"]: r["name"] for r in db.all_rows("SELECT id, name FROM restaurants")}
+    paid = {r["order_id"]: r["status"] for r in
+            db.all_rows("SELECT order_id, status FROM payments WHERE user_id=?", user_id)}
     result = []
     for row in rows:
         order = shop.track_order(user_id, row["id"])
         order["restaurant_name"] = names.get(row["restaurant_id"])
+        order["payment_status"] = paid.get(row["id"], "PENDING")
+        order["payment_label"] = payments.STATUS_LABELS.get(order["payment_status"], order["payment_status"])
         result.append(order)
     return JSONResponse({"orders": result})
+
+
+async def payment_get(request: Request):
+    """Demo UPI payment details for one of the user's orders (server-side total)."""
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        info = payments.payment_info(user_id, int(request.path_params["order_id"]))
+    except ShopError:
+        return JSONResponse({"error": "order not found"}, 404)
+    return JSONResponse(info)
+
+
+async def payment_simulate(request: Request):
+    """Mark a demo payment as paid. Accepts no amount, PIN, card or bank details."""
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        info = payments.simulate_payment(user_id, int(request.path_params["order_id"]))
+    except ShopError as error:
+        if "order not found" in str(error):
+            return JSONResponse({"error": "order not found"}, 404)
+        return JSONResponse({"error": str(error)}, 400)
+    return JSONResponse(info)
+
+
+async def payment_qr(request: Request):
+    """Serve the locally generated QR SVG for a payment token (no auth header on <img>)."""
+    svg = payments.qr_svg(str(request.path_params["token"]))
+    if svg is None:
+        return JSONResponse({"error": "not found"}, 404)
+    return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
 
 
 async def cancel(request: Request):
@@ -321,6 +374,7 @@ def register(mcp) -> None:
     for path in FILES:
         mcp.custom_route(path, methods=["GET"])(static)
     mcp.custom_route("/healthz", methods=["GET"])(health)
+    mcp.custom_route("/images/{filename}", methods=["GET"])(image_file)
     mcp.custom_route("/api/me", methods=["GET"])(me)
     mcp.custom_route("/api/location", methods=["POST"])(location)
     mcp.custom_route("/api/cart", methods=["GET"])(cart)
@@ -339,5 +393,8 @@ def register(mcp) -> None:
     mcp.custom_route("/g/{group_id}", methods=["GET"])(group_page)
     mcp.custom_route("/api/chat", methods=["POST"])(chat)
     mcp.custom_route("/api/orders", methods=["GET"])(orders)
+    mcp.custom_route("/api/orders/{order_id:int}/payment", methods=["GET"])(payment_get)
+    mcp.custom_route("/api/orders/{order_id:int}/payment/simulate", methods=["POST"])(payment_simulate)
+    mcp.custom_route("/api/payments/qr/{token}", methods=["GET"])(payment_qr)
     mcp.custom_route("/api/orders/{order_id:int}/cancel", methods=["POST"])(cancel)
     mcp.custom_route("/api/orders/{order_id:int}/events", methods=["GET"])(track)
