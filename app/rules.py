@@ -14,6 +14,25 @@ KNOWN_ALLERGENS = {"dairy", "gluten", "soy", "peanut", "tree_nut", "egg", "shell
 HIGH_VALUE_LIMIT = 2000
 SPEED_KMPH = 20
 IST = timezone(timedelta(hours=5, minutes=30))
+MEAL_KEYWORDS = {
+    "breakfast": ("idli", "dosa", "upma", "poha", "paratha", "vada", "pancake", "omelette"),
+    "lunch": ("thali", "biryani", "rice", "curry", "roti", "paneer", "dal"),
+    "snacks": ("samosa", "chaat", "pakora", "sandwich", "vada", "roll", "momos", "fries", "dessert"),
+    "dinner": ("biryani", "curry", "dosa", "thali", "roti", "paneer", "kebab", "rice"),
+}
+MEAL_LABELS = {"breakfast": "Breakfast", "lunch": "Lunch", "snacks": "Snacks", "dinner": "Dinner"}
+
+
+def meal_for_hour(hour: int) -> str:
+    """Map an IST hour (0-23) to one of the four meal windows. Night owls get dinner."""
+    hour = int(hour) % 24
+    if 5 <= hour < 11:
+        return "breakfast"
+    if 11 <= hour < 16:
+        return "lunch"
+    if 16 <= hour < 19:
+        return "snacks"
+    return "dinner"
 
 
 class ShopError(Exception):
@@ -58,10 +77,14 @@ def is_open(flag: bool, hours: str, now: datetime | None = None) -> bool:
     return clock >= start or clock < end  # e.g. 18:00-02:00
 
 
-def eta_minutes(prep: int, lat1: float, lng1: float, lat2: float, lng2: float) -> int:
-    """Prep time plus straight-line (haversine) travel at city speed."""
+def distance_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    """Great-circle (haversine) distance in kilometres."""
     p1, p2 = math.radians(lat1), math.radians(lat2)
     a = (math.sin((p2 - p1) / 2) ** 2
          + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lng2 - lng1) / 2) ** 2)
-    km = 2 * 6371 * math.asin(math.sqrt(a))
-    return prep + math.ceil(km / SPEED_KMPH * 60)
+    return 2 * 6371 * math.asin(math.sqrt(a))
+
+
+def eta_minutes(prep: int, lat1: float, lng1: float, lat2: float, lng2: float) -> int:
+    """Prep time plus straight-line (haversine) travel at city speed."""
+    return prep + math.ceil(distance_km(lat1, lng1, lat2, lng2) / SPEED_KMPH * 60)

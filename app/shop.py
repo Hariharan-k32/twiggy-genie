@@ -4,10 +4,15 @@ import json
 import secrets
 import time
 
+from datetime import datetime
+
 from app import db
-from app.rules import HIGH_VALUE_LIMIT, ShopError, diet_allows, eta_minutes, is_open
+from app.rules import (HIGH_VALUE_LIMIT, IST, MEAL_KEYWORDS, MEAL_LABELS, ShopError,
+                       diet_allows, distance_km, eta_minutes, is_open, meal_for_hour)
 
 CONFIRM_TTL = 300
+SERVED_RADIUS_KM = 40
+GROUP_TTL = 1800  # group share link lives for 30 minutes
 STAGES = [(0, "PLACED"), (30, "ACCEPTED"), (60, "PREPARING"),
           (150, "OUT_FOR_DELIVERY"), (300, "DELIVERED")]  # seconds after ordering
 
@@ -31,6 +36,45 @@ def _blocked(user, dish) -> str | None:
     if not is_open(dish["is_open"], dish["open_hours"]):
         return "the restaurant is closed"
     return None
+
+
+def nearest_city(lat: float, lng: float) -> dict | None:
+    """Nearest served city centre and its distance. City centres come from the catalogue."""
+    centres = db.all_rows("SELECT city, AVG(lat) lat, AVG(lng) lng FROM restaurants GROUP BY city")
+    best = None
+    for row in centres:
+        km = distance_km(lat, lng, row["lat"], row["lng"])
+        if best is None or km < best["distance_km"]:
+            best = {"city": row["city"], "distance_km": km}
+    if best:
+        best["distance_km"] = round(best["distance_km"], 1)
+    return best
+
+
+def set_location(user_id: int, lat: float, lng: float) -> dict:
+    """Pin the user to their real coordinates, but only inside a served city's 40 km radius.
+    A city change clears the cart because dishes are city-specific. Address is never touched."""
+    try:
+        lat, lng = float(lat), float(lng)
+    except (TypeError, ValueError):
+        raise ShopError("invalid location") from None
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        raise ShopError("invalid location")
+    user = _user(user_id)
+    best = nearest_city(lat, lng)
+    if best is None or best["distance_km"] > SERVED_RADIUS_KM:
+        raise ShopError(f"no served city within {SERVED_RADIUS_KM} km; keeping {user['city']}")
+    changed = best["city"].lower() != user["city"].lower()
+    with db.lock:
+        cleared = 0
+        if changed:
+            cleared = sum(i["quantity"] for i in view_cart(user_id)["items"])
+            db.run("DELETE FROM cart WHERE user_id=?", user_id)
+            db.run("DELETE FROM confirmations WHERE user_id=?", user_id)
+        db.run("UPDATE users SET city=?, lat=?, lng=? WHERE id=?",
+               best["city"], lat, lng, user_id)
+    return {"city": best["city"], "previous_city": user["city"], "distance_km": best["distance_km"],
+            "city_changed": changed, "cart_cleared": changed, "cleared_items": cleared}
 
 
 def _view(user, dish) -> dict:
@@ -70,6 +114,319 @@ def search(user_id: int, query: str = "", cuisine: str = "", veg_only: bool = Fa
     return ranked[: max(1, min(limit, 20))]
 
 
+def meal_suggestions(user_id: int, hour: int | None = None) -> dict:
+    """Safe dish ideas for the current IST meal window, ranked by rating."""
+    user = _user(user_id)
+    meal = meal_for_hour(datetime.now(IST).hour if hour is None else hour)
+    keywords = MEAL_KEYWORDS[meal]
+    rows = db.all_rows(DISH_SQL + " WHERE r.city=? ORDER BY d.rating DESC", user["city"])
+    picks, seen = [], set()
+    for dish in rows:
+        if _blocked(user, dish):
+            continue
+        haystack = f"{dish['name']} {dish['cuisine']}".lower()
+        if not any(word in haystack for word in keywords):
+            continue
+        base = dish["name"].split(" (")[0].lower()
+        if base in seen:
+            continue
+        seen.add(base)
+        view = _view(user, dish)
+        picks.append({"dish_id": dish["id"], "name": dish["name"], "price": dish["price"],
+                      "restaurant": dish["restaurant"], "rating": dish["rating"],
+                      "spice_level": dish["spice_level"], "eta_minutes": view["eta_minutes"],
+                      "prompt": f"Order {dish['name']} from {dish['restaurant']} for {meal}"})
+        if len(picks) == 4:
+            break
+    label = MEAL_LABELS[meal]
+    return {"meal": meal, "label": label, "suggestions": picks,
+            "surprise_prompt": f"Surprise me with a {meal} dish under ₹{user['budget']}"}
+
+
+QUICK_FILTERS = {
+    "budget": {"label": "Under ₹200", "max_price": 200},
+    "fast": {"label": "Under 30 min", "max_eta": 30},
+    "rated": {"label": "Rating 4+", "min_rating": 4.0},
+    "spicy": {"label": "Spicy", "min_spice": 4},
+}
+
+
+def quick_filter(user_id: int, keys: list[str]) -> dict:
+    """Safe dishes matching the chosen quick-filter chips. All chips are combined (AND)."""
+    keys = [k.strip().lower() for k in keys if k and k.strip()]
+    unknown = [k for k in keys if k not in QUICK_FILTERS]
+    if unknown:
+        raise ShopError(f"unknown filter: {', '.join(unknown)}")
+    if not keys:
+        raise ShopError("choose at least one filter")
+    limits = {"max_price": None, "max_eta": None, "min_rating": 0, "min_spice": 1}
+    for key in keys:
+        for field, value in QUICK_FILTERS[key].items():
+            if field in limits:
+                limits[field] = value
+    picks, seen = [], set()
+    for group in search(user_id, max_price=limits["max_price"], min_rating=limits["min_rating"],
+                        max_eta=limits["max_eta"], min_spice=limits["min_spice"], limit=20):
+        for item in group["dishes"]:
+            if item["dish_id"] in seen:
+                continue
+            # "Under" is strict: price < 200 and ETA < 30 (search itself allows equality).
+            if limits["max_price"] is not None and item["price"] >= limits["max_price"]:
+                continue
+            if limits["max_eta"] is not None and item["eta_minutes"] >= limits["max_eta"]:
+                continue
+            if item["rating"] < limits["min_rating"]:
+                continue
+            seen.add(item["dish_id"])
+            picks.append({**item, "restaurant": group["name"]})
+            if len(picks) == 8:
+                break
+        if len(picks) == 8:
+            break
+    return {"filters": [{"key": k, "label": QUICK_FILTERS[k]["label"]} for k in keys],
+            "dishes": picks}
+
+
+# ---------- group orders ----------
+GROUP_ITEM_SQL = """SELECT gi.user_id member_id, gi.quantity group_quantity, u.email added_by,
+  d.*, r.name restaurant, r.city, r.cuisine, r.lat, r.lng, r.open_hours, r.is_open,
+  r.rating restaurant_rating
+  FROM group_items gi JOIN dishes d ON d.id=gi.dish_id
+  JOIN restaurants r ON r.id=d.restaurant_id JOIN users u ON u.id=gi.user_id"""
+
+
+def list_restaurants(user_id: int) -> list[dict]:
+    """Open restaurants in the user's city, for starting a group order."""
+    user = _user(user_id)
+    rows = db.all_rows("SELECT id, name, cuisine, rating, city, is_open, open_hours FROM restaurants "
+                       "WHERE city=? ORDER BY rating DESC", user["city"])
+    return [{"restaurant_id": r["id"], "name": r["name"], "cuisine": r["cuisine"],
+             "rating": r["rating"]} for r in rows if is_open(r["is_open"], r["open_hours"])]
+
+
+def _group_row(group_id: str):
+    group = db.one("SELECT * FROM group_orders WHERE id=?", group_id)
+    if group is None:
+        raise ShopError("group order not found")
+    return group
+
+
+def _group_members(group_id: str) -> list:
+    return db.all_rows("SELECT u.id user_id, u.email, u.diet, u.allergens, u.city, u.budget "
+                       "FROM group_members m JOIN users u ON u.id=m.user_id "
+                       "WHERE m.group_id=? ORDER BY m.joined_at, u.id", group_id)
+
+
+def _group_items(group_id: str) -> list:
+    return db.all_rows(GROUP_ITEM_SQL + " WHERE gi.group_id=? ORDER BY d.name, gi.user_id", group_id)
+
+
+def _group_issues(group_id: str) -> list[dict]:
+    """Re-check every group dish against every member's current profile and restaurant status.
+    Returns a list of {dish_id, name, reason}; confirmation is blocked while any issue remains."""
+    members, issues, seen = _group_members(group_id), [], set()
+    for item in _group_items(group_id):
+        for member in members:
+            reason = _blocked(member, item)
+            if reason:
+                key = (item["id"], member["user_id"], reason)
+                if key not in seen:
+                    seen.add(key)
+                    who = "your profile" if member["user_id"] == item["member_id"] else member["email"]
+                    issues.append({"dish_id": item["id"], "name": item["name"],
+                                   "reason": f"{reason} ({who})"})
+    return issues
+
+
+def _group_summary(group_id: str, viewer_id: int | None = None) -> dict:
+    group = _group_row(group_id)
+    members = _group_members(group_id)
+    items = _group_items(group_id)
+    now = time.time()
+    expired = group["status"] == "OPEN" and group["expires_at"] <= now
+    status = "EXPIRED" if expired else group["status"]
+    restaurant = db.one("SELECT name, is_open, open_hours FROM restaurants WHERE id=?",
+                        group["restaurant_id"])
+    closed = restaurant is None or not is_open(restaurant["is_open"], restaurant["open_hours"])
+    return {
+        "group_id": group["id"], "owner_id": group["owner_id"],
+        "is_owner": viewer_id == group["owner_id"],
+        "is_member": any(m["user_id"] == viewer_id for m in members),
+        "restaurant_id": group["restaurant_id"],
+        "restaurant_name": restaurant["name"] if restaurant else None,
+        "restaurant_closed": closed,
+        "city": group["city"], "status": status, "expired": expired,
+        "expires_in_seconds": max(0, int(group["expires_at"] - now)),
+        "expires_at": group["expires_at"],
+        "share_path": f"/g/{group['id']}",
+        "members": [{"user_id": m["user_id"], "email": m["email"]} for m in members],
+        "items": [{"dish_id": i["id"], "member_id": i["member_id"], "name": i["name"],
+                   "price": i["price"], "quantity": i["group_quantity"],
+                   "added_by": i["added_by"], "line_total": i["price"] * i["group_quantity"]}
+                  for i in items],
+        "total": sum(i["price"] * i["group_quantity"] for i in items),
+        "issues": _group_issues(group_id) if group["status"] == "OPEN" else [],
+        "order_id": group["order_id"],
+    }
+
+
+def create_group(user_id: int, restaurant_id: str) -> dict:
+    """Owner starts an expiring group order at one open restaurant in their city."""
+    user = _user(user_id)
+    restaurant = db.one("SELECT * FROM restaurants WHERE id=?", restaurant_id)
+    if restaurant is None:
+        raise ShopError("restaurant not found")
+    if restaurant["city"].lower() != user["city"].lower():
+        raise ShopError(f"restaurant is not in {user['city']}")
+    if not is_open(restaurant["is_open"], restaurant["open_hours"]):
+        raise ShopError("the restaurant is closed")
+    group_id = "grp_" + secrets.token_urlsafe(12)
+    now = time.time()
+    with db.lock:
+        db.run("INSERT INTO group_orders(id,owner_id,restaurant_id,city,expires_at,status,order_id,"
+               "created_at) VALUES(?,?,?,?,?,?,?,?)",
+               group_id, user_id, restaurant_id, user["city"], now + GROUP_TTL, "OPEN", None, now)
+        db.run("INSERT INTO group_members(group_id,user_id,joined_at) VALUES(?,?,?)",
+               group_id, user_id, now)
+    return _group_summary(group_id, user_id)
+
+
+def join_group(user_id: int, group_id: str) -> dict:
+    """A friend joins through the share link. Existing group dishes must be safe for them too."""
+    with db.lock:
+        group = _group_row(group_id)
+        if group["status"] != "OPEN":
+            raise ShopError("this group order is already confirmed")
+        if group["expires_at"] <= time.time():
+            raise ShopError("this group order link has expired")
+        members = _group_members(group_id)
+        if any(m["user_id"] == user_id for m in members):
+            return _group_summary(group_id, user_id)
+        user = _user(user_id)
+        for item in _group_items(group_id):
+            reason = _blocked(user, item)
+            if reason:
+                raise ShopError(f"cannot join: {item['name']} is {reason} for you; "
+                                "ask the owner to remove it first")
+        db.run("INSERT INTO group_members(group_id,user_id,joined_at) VALUES(?,?,?)",
+               group_id, user_id, time.time())
+    return _group_summary(group_id, user_id)
+
+
+def add_group_item(group_id: str, user_id: int, dish_id: str, quantity: int = 1,
+                   mode: str = "add") -> dict:
+    """Add or change a member's dish. The dish must be safe for EVERY member, not just the adder."""
+    if mode not in ("add", "set"):
+        raise ShopError("mode must be add or set")
+    with db.lock:
+        group = _group_row(group_id)
+        if group["status"] != "OPEN":
+            raise ShopError("this group order is already confirmed")
+        if group["expires_at"] <= time.time():
+            raise ShopError("this group order link has expired")
+        members = _group_members(group_id)
+        if not any(m["user_id"] == user_id for m in members):
+            raise ShopError("join the group order first")
+        existing = db.one("SELECT quantity FROM group_items WHERE group_id=? AND user_id=? AND dish_id=?",
+                          group_id, user_id, dish_id)
+        total = quantity + (existing["quantity"] if existing and mode == "add" else 0)
+        if quantity < 0 or total > 50:
+            raise ShopError("quantity must be between 0 and 50")
+        if total == 0:
+            db.run("DELETE FROM group_items WHERE group_id=? AND user_id=? AND dish_id=?",
+                   group_id, user_id, dish_id)
+            return _group_summary(group_id, user_id)
+        dish = db.one(DISH_SQL + " WHERE d.id=?", dish_id)
+        if dish is None:
+            raise ShopError("dish not found")
+        if dish["restaurant_id"] != group["restaurant_id"]:
+            raise ShopError("dish is not from this group's restaurant")
+        for member in members:
+            reason = _blocked(member, dish)
+            if reason:
+                who = "your profile" if member["user_id"] == user_id else member["email"]
+                raise ShopError(f"cannot add {dish['name']}: {reason} ({who})")
+        if existing:
+            db.run("UPDATE group_items SET quantity=? WHERE group_id=? AND user_id=? AND dish_id=?",
+                   total, group_id, user_id, dish_id)
+        else:
+            db.run("INSERT INTO group_items(group_id,user_id,dish_id,quantity) VALUES(?,?,?,?)",
+                   group_id, user_id, dish_id, total)
+    return _group_summary(group_id, user_id)
+
+
+def remove_group_item(group_id: str, actor_id: int, dish_id: str, member_id: int | None = None) -> dict:
+    """Remove a line. Members can remove their own line; the owner can remove any member's line."""
+    with db.lock:
+        group = _group_row(group_id)
+        if group["status"] != "OPEN":
+            raise ShopError("this group order is already confirmed")
+        if group["expires_at"] <= time.time():
+            raise ShopError("this group order link has expired")
+        members = _group_members(group_id)
+        if not any(m["user_id"] == actor_id for m in members):
+            raise ShopError("join the group order first")
+        target = actor_id if member_id is None else int(member_id)
+        if target != actor_id and actor_id != group["owner_id"]:
+            raise ShopError("only the owner can remove another member's dish")
+        if db.one("SELECT 1 FROM group_items WHERE group_id=? AND user_id=? AND dish_id=?",
+                  group_id, target, dish_id) is None:
+            raise ShopError("item not found in the group order")
+        db.run("DELETE FROM group_items WHERE group_id=? AND user_id=? AND dish_id=?",
+               group_id, target, dish_id)
+    return _group_summary(group_id, actor_id)
+
+
+def group_menu(user_id: int, group_id: str) -> dict:
+    """Menu of the group's restaurant, showing only dishes safe for every member."""
+    group = _group_row(group_id)
+    members = _group_members(group_id)
+    if not any(m["user_id"] == user_id for m in members):
+        raise ShopError("join the group order first")
+    rows = db.all_rows(DISH_SQL + " WHERE r.id=? ORDER BY d.name", group["restaurant_id"])
+    dishes = []
+    for dish in rows:
+        if any(_blocked(member, dish) for member in members):
+            continue
+        dishes.append({"dish_id": dish["id"], "name": dish["name"], "price": dish["price"],
+                       "veg_type": dish["veg_type"], "spice_level": dish["spice_level"],
+                       "rating": dish["rating"]})
+    return {"group_id": group_id, "dishes": dishes, "hidden_for_group_safety": len(rows) - len(dishes)}
+
+
+def confirm_group_order(user_id: int, group_id: str, confirm_high_value: bool = False) -> dict:
+    """Only the owner may confirm. Every dish is re-checked against every member and open status."""
+    with db.lock:
+        group = _group_row(group_id)
+        if group["owner_id"] != user_id:
+            raise ShopError("only the group owner can confirm this order")
+        if group["status"] != "OPEN":
+            raise ShopError("this group order is already confirmed")
+        if group["expires_at"] <= time.time():
+            raise ShopError("this group order link has expired; start a new one")
+        items = _group_items(group_id)
+        if not items:
+            raise ShopError("group order is empty")
+        issues = _group_issues(group_id)
+        if issues:
+            first = issues[0]
+            raise ShopError(f"cannot confirm: {first['name']} is {first['reason']}")
+        total = sum(item["price"] * item["group_quantity"] for item in items)
+        if total > HIGH_VALUE_LIMIT and not confirm_high_value:
+            raise ShopError(f"total ₹{total} is above ₹{HIGH_VALUE_LIMIT}; confirm a second time, "
+                            "then pass confirm_high_value=true")
+        order_items = [{"dish_id": item["id"], "name": item["name"], "price": item["price"],
+                        "quantity": item["group_quantity"], "added_by": item["added_by"]}
+                       for item in items]
+        order_id = db.run(
+            "INSERT INTO orders(user_id,restaurant_id,items,total,created_at) VALUES(?,?,?,?,?)",
+            user_id, group["restaurant_id"], json.dumps(order_items), total, time.time())
+        db.run("UPDATE group_orders SET status='CONFIRMED', order_id=? WHERE id=?", order_id, group_id)
+    summary = _group_summary(group_id, user_id)
+    summary["order"] = track_order(user_id, order_id)
+    return summary
+
+
 def menu(user_id: int, restaurant_id: str) -> dict:
     user = _user(user_id)
     rows = db.all_rows(DISH_SQL + " WHERE r.id=? ORDER BY d.id", restaurant_id)
@@ -106,6 +463,35 @@ def add_to_cart(user_id: int, dish_id: str, quantity: int = 1, mode: str = "add"
             raise ShopError("cart has another restaurant's dishes; remove them first")
         db.run("INSERT OR REPLACE INTO cart VALUES(?,?,?)", user_id, dish_id, total)
         return view_cart(user_id)
+
+
+def reorder_last(user_id: int) -> dict:
+    """Rebuild the cart from the latest order, re-checking every rule for today's profile.
+    Unsafe, closed or delisted dishes are skipped; the rest are re-added atomically."""
+    order = db.one("SELECT id, items FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 1", user_id)
+    if order is None:
+        raise ShopError("no past orders yet")
+    user, totals, skipped = _user(user_id), {}, []
+    for item in json.loads(order["items"]):
+        dish = db.one(DISH_SQL + " WHERE d.id=?", item["dish_id"])
+        if dish is None:
+            skipped.append({"name": item.get("name", item["dish_id"]), "reason": "no longer on the menu"})
+            continue
+        reason = _blocked(user, dish)
+        if reason:
+            skipped.append({"name": dish["name"], "reason": reason})
+            continue
+        quantity = max(1, min(int(item.get("quantity", 1)), 50))
+        # A group order can hold the same dish added by two members: merge those lines.
+        totals[dish["id"]] = min(50, totals.get(dish["id"], 0) + quantity)
+    if not totals:
+        reasons = "; ".join(f"{s['name']}: {s['reason']}" for s in skipped)
+        raise ShopError(f"nothing from your last order is available now ({reasons})")
+    with db.lock:
+        db.run("DELETE FROM cart WHERE user_id=?", user_id)
+        for dish_id, quantity in totals.items():
+            db.run("INSERT INTO cart VALUES(?,?,?)", user_id, dish_id, quantity)
+    return {**view_cart(user_id), "from_order": order["id"], "skipped": skipped}
 
 
 def view_cart(user_id: int) -> dict:

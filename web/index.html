@@ -132,12 +132,22 @@
 
       <div id="chat" class="chat" aria-live="polite"></div>
 
+      <div class="filter-bar" aria-label="Quick filters">
+        <span class="filter-title">⚡ Quick filters</span>
+        <div class="filter-chips" id="filterChips">
+          <button type="button" class="filter-chip" data-filter="budget" aria-pressed="false">💸 Under ₹200</button>
+          <button type="button" class="filter-chip" data-filter="fast" aria-pressed="false">⏱️ Under 30 min</button>
+          <button type="button" class="filter-chip" data-filter="rated" aria-pressed="false">⭐ Rating 4+</button>
+          <button type="button" class="filter-chip" data-filter="spicy" aria-pressed="false">🌶️ Spicy</button>
+        </div>
+      </div>
+
+      <div class="suggestions-head">
+        <span id="mealLabel" class="meal-label">✨ Suggested for you</span>
+      </div>
       <div class="suggestions" id="suggestions" aria-label="Quick prompts">
         <button type="button" class="suggestion" data-prompt="Spicy veg dosa under ₹300">🌶️ Spicy veg dosa under ₹300</button>
         <button type="button" class="suggestion" data-prompt="Best rated biryani under ₹400">🍛 Best biryani under ₹400</button>
-        <button type="button" class="suggestion" data-prompt="A healthy high-protein dinner under ₹350">💪 High-protein dinner</button>
-        <button type="button" class="suggestion" data-prompt="Jain thali that arrives within 20 minutes">🙏 Jain thali in 20 min</button>
-        <button type="button" class="suggestion" data-prompt="Surprise me with something tasty under ₹300">🎲 Surprise me</button>
         <button type="button" class="suggestion" data-prompt="What is in my cart?">🛒 What's in my cart?</button>
       </div>
 
@@ -164,6 +174,10 @@
           <div class="profile-tags" id="profileTags"></div>
         </div>
       </section>
+      <section class="card location-card" aria-label="Location">
+        <button id="useLocation" type="button" class="btn ghost small wide">📍 Use my location</button>
+        <p class="muted tiny">Matching you to the nearest served city (within 40 km). Changing city clears your cart.</p>
+      </section>
 
       <section class="card cart-card" aria-label="Cart">
         <div class="card-head">
@@ -172,11 +186,34 @@
         </div>
         <p id="cartRestaurant" class="cart-restaurant" hidden></p>
         <div id="cart" class="cart-body"></div>
+        <button id="reorderBtn" type="button" class="btn ghost small wide reorder-btn">🔁 My usual — reorder my last meal</button>
         <div id="cartFooter" class="cart-footer" hidden>
           <div class="total-row"><span>Total</span><strong id="cartTotal">₹0</strong></div>
           <button id="reviewBtn" type="button" class="btn primary wide">Review &amp; order in chat</button>
           <p class="muted tiny center">Genie will show a preview. Reply “yes” to place the order.</p>
         </div>
+      </section>
+
+      <section class="card group-card" aria-label="Group order">
+        <div class="card-head">
+          <h3>👥 Group order</h3>
+          <span id="groupBadge" class="badge" hidden></span>
+        </div>
+        <div id="groupIdle" class="group-idle">
+          <p class="muted tiny">Order together: share a link, friends add dishes that fit everyone's diet and allergens, and only you confirm.</p>
+          <button id="groupStartBtn" type="button" class="btn ghost small wide">👥 Start a group order</button>
+          <div id="groupCreate" class="group-create" hidden>
+            <label class="field compact">
+              <span>Restaurant</span>
+              <select id="groupRestaurant"></select>
+            </label>
+            <div class="group-create-actions">
+              <button id="groupCreateBtn" type="button" class="btn primary small">Create share link</button>
+              <button id="groupCancelBtn" type="button" class="btn ghost small">Cancel</button>
+            </div>
+          </div>
+        </div>
+        <div id="groupPanel" class="group-panel" hidden></div>
       </section>
 
       <section class="card orders-card" aria-label="Orders">

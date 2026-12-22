@@ -53,8 +53,24 @@ async def me(request: Request):
     row = db.one("SELECT email, diet, allergens, city, budget, address FROM users WHERE id=?", user_id)
     if row is None:
         return JSONResponse({"error": "log in first"}, 401)
-    return JSONResponse({"email": row["email"], "diet": row["diet"], "allergens": json.loads(row["allergens"] or "[]"),
+    return JSONResponse({"user_id": user_id, "email": row["email"], "diet": row["diet"],
+                         "allergens": json.loads(row["allergens"] or "[]"),
                          "city": row["city"], "budget": row["budget"], "address": row["address"]})
+
+
+async def location(request: Request):
+    """Pin the logged-in user's browser coordinates. Only lat/lng are read; address is never accepted."""
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        body = await request.json()
+        result = shop.set_location(user_id, body["lat"], body["lng"])
+    except ShopError as error:
+        return JSONResponse({"error": str(error)}, 400)
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        return JSONResponse({"error": "bad request"}, 400)
+    return JSONResponse(result)
 
 
 async def cart(request: Request):
@@ -62,6 +78,151 @@ async def cart(request: Request):
     if user_id is None:
         return JSONResponse({"error": "log in first"}, 401)
     return JSONResponse(cart_with_restaurant(user_id))
+
+
+async def suggestions(request: Request):
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    return JSONResponse(shop.meal_suggestions(user_id))
+
+
+async def filters(request: Request):
+    """Quick filter chips: under 200, under 30 min, rating 4+, spicy (combinable)."""
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    keys = [part for value in request.query_params.getlist("filter") for part in value.split(",")]
+    try:
+        result = shop.quick_filter(user_id, keys)
+    except ShopError as error:
+        return JSONResponse({"error": str(error)}, 400)
+    return JSONResponse(result)
+
+
+async def reorder(request: Request):
+    """Rebuild the cart from the latest order, re-checked against the current profile."""
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        cart = shop.reorder_last(user_id)
+    except ShopError as error:
+        return JSONResponse({"error": str(error)}, 400)
+    return JSONResponse({**cart_with_restaurant(user_id), "from_order": cart["from_order"],
+                         "skipped": cart["skipped"]})
+
+
+def _group_error(error: ShopError) -> JSONResponse:
+    message = str(error)
+    return JSONResponse({"error": message}, 403 if "only the group owner" in message else 400)
+
+
+async def restaurants(request: Request):
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    return JSONResponse({"restaurants": shop.list_restaurants(user_id)})
+
+
+async def group_create(request: Request):
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        body = await request.json()
+        group = shop.create_group(user_id, str(body["restaurant_id"]))
+    except ShopError as error:
+        return _group_error(error)
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        return JSONResponse({"error": "bad request"}, 400)
+    return JSONResponse(group)
+
+
+async def group_get(request: Request):
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        group = shop._group_summary(request.path_params["group_id"], user_id)
+    except ShopError as error:
+        return _group_error(error)
+    return JSONResponse(group)
+
+
+async def group_join(request: Request):
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        group = shop.join_group(user_id, request.path_params["group_id"])
+    except ShopError as error:
+        return _group_error(error)
+    return JSONResponse(group)
+
+
+async def group_items(request: Request):
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        body = await request.json()
+        group = shop.add_group_item(request.path_params["group_id"], user_id, str(body["dish_id"]),
+                                    int(body.get("quantity", 1)), str(body.get("mode", "add")))
+    except ShopError as error:
+        return _group_error(error)
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        return JSONResponse({"error": "bad request"}, 400)
+    return JSONResponse(group)
+
+
+async def group_remove(request: Request):
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        body = await request.json()
+        group = shop.remove_group_item(request.path_params["group_id"], user_id,
+                                       str(body["dish_id"]), body.get("member_id"))
+    except ShopError as error:
+        return _group_error(error)
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        return JSONResponse({"error": "bad request"}, 400)
+    return JSONResponse(group)
+
+
+async def group_menu(request: Request):
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        menu = shop.group_menu(user_id, request.path_params["group_id"])
+    except ShopError as error:
+        return _group_error(error)
+    return JSONResponse(menu)
+
+
+async def group_confirm(request: Request):
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        try:
+            body = await request.json()
+        except (ValueError, json.JSONDecodeError):
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        group = shop.confirm_group_order(user_id, request.path_params["group_id"],
+                                         bool(body.get("confirm_high_value", False)))
+    except ShopError as error:
+        return _group_error(error)
+    return JSONResponse(group)
+
+
+async def group_page(request: Request):
+    """Share links (/g/<id>) open the single-page app, which then shows the group panel."""
+    return FileResponse(WEB / "index.html")
 
 
 async def cart_item(request: Request):
@@ -161,8 +322,21 @@ def register(mcp) -> None:
         mcp.custom_route(path, methods=["GET"])(static)
     mcp.custom_route("/healthz", methods=["GET"])(health)
     mcp.custom_route("/api/me", methods=["GET"])(me)
+    mcp.custom_route("/api/location", methods=["POST"])(location)
     mcp.custom_route("/api/cart", methods=["GET"])(cart)
     mcp.custom_route("/api/cart/item", methods=["POST"])(cart_item)
+    mcp.custom_route("/api/reorder", methods=["POST"])(reorder)
+    mcp.custom_route("/api/suggestions", methods=["GET"])(suggestions)
+    mcp.custom_route("/api/filters", methods=["GET"])(filters)
+    mcp.custom_route("/api/restaurants", methods=["GET"])(restaurants)
+    mcp.custom_route("/api/groups", methods=["POST"])(group_create)
+    mcp.custom_route("/api/groups/{group_id}", methods=["GET"])(group_get)
+    mcp.custom_route("/api/groups/{group_id}/join", methods=["POST"])(group_join)
+    mcp.custom_route("/api/groups/{group_id}/items", methods=["POST"])(group_items)
+    mcp.custom_route("/api/groups/{group_id}/items/remove", methods=["POST"])(group_remove)
+    mcp.custom_route("/api/groups/{group_id}/menu", methods=["GET"])(group_menu)
+    mcp.custom_route("/api/groups/{group_id}/confirm", methods=["POST"])(group_confirm)
+    mcp.custom_route("/g/{group_id}", methods=["GET"])(group_page)
     mcp.custom_route("/api/chat", methods=["POST"])(chat)
     mcp.custom_route("/api/orders", methods=["GET"])(orders)
     mcp.custom_route("/api/orders/{order_id:int}/cancel", methods=["POST"])(cancel)

@@ -18,6 +18,9 @@ let profile = null;
 
 const ordersState = new Map();
 const activeTracks = new Map();
+let groupState = null;
+let groupMenuDishes = [];
+let groupDeadline = 0;
 
 const STATUS_ORDER = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
 const STATUS_LABELS = {
@@ -25,6 +28,7 @@ const STATUS_LABELS = {
   OUT_FOR_DELIVERY: "Out for delivery", DELIVERED: "Delivered", CANCELLED: "Cancelled",
 };
 const DIET_LABELS = { veg: "🥗 Veg", nonveg: "🍗 Non-veg", jain: "🙏 Jain", eggetarian: "🥚 Eggetarian" };
+const MEAL_ICONS = { breakfast: "🍳", lunch: "🍛", snacks: "🍿", dinner: "🍽️" };
 const TOOL_LABELS = {
   view_cart: ["🛒", "Checked your cart"],
   search_restaurants: ["🔍", "Searched restaurants"],
@@ -249,6 +253,9 @@ function forceLogout(message) {
   activeTracks.forEach((controller) => controller.abort());
   activeTracks.clear();
   ordersState.clear();
+  groupState = null;
+  groupMenuDishes = [];
+  groupDeadline = 0;
   const chat = $("chat");
   chat.textContent = "";
   delete chat.dataset.started;
@@ -272,10 +279,12 @@ async function show() {
     $("userChip").hidden = false;
     renderProfile(profile);
     showCart(cart);
+    loadSuggestions();
     ordersState.clear();
     (ordersData.orders || []).forEach((order) => ordersState.set(order.order_id, order));
     renderOrders();
     ordersState.forEach((order, id) => { if (!isTerminal(order.status)) trackOrder(id); });
+    initGroupView();
     if (!document.getElementById("chat").dataset.started) startChat();
   } catch (_) {
     showAuth();
@@ -299,6 +308,99 @@ function renderProfile(p) {
     tags.append(el("span", "tag tag-safe", "✓ No allergens set"));
   }
   $("userChip").textContent = `${p.city} · ${DIET_LABELS[p.diet] || p.diet}`;
+}
+
+async function loadSuggestions() {
+  try {
+    const response = await api("/api/suggestions");
+    if (!response.ok) return;
+    const data = await response.json();
+    const wrap = $("suggestions");
+    wrap.textContent = "";
+    const label = data.label || "For you";
+    $("mealLabel").textContent = `${MEAL_ICONS[data.meal] || "✨"} ${label} picks`;
+    (data.suggestions || []).forEach((item, index) => {
+      const button = el("button", "suggestion");
+      button.type = "button";
+      button.dataset.prompt = item.prompt;
+      button.textContent = `${index === 0 ? "⭐" : "🍽️"} ${item.name} · ₹${item.price} · ${item.restaurant}`;
+      button.title = `${item.eta_minutes} min · rating ${item.rating}`;
+      wrap.append(button);
+    });
+    if (data.surprise_prompt) {
+      const surprise = el("button", "suggestion");
+      surprise.type = "button";
+      surprise.dataset.prompt = data.surprise_prompt;
+      surprise.textContent = "🎲 Surprise me";
+      wrap.append(surprise);
+    }
+  } catch (_) { /* keep the static fallback chips */ }
+}
+
+const activeFilters = new Set();
+
+function renderFilterBubble(data) {
+  const labels = (data.filters || []).map((f) => f.label).join(" + ");
+  const dishes = data.dishes || [];
+  const msg = el("div", "msg bot");
+  const avatar = el("div", "avatar", "🧞");
+  avatar.setAttribute("aria-hidden", "true");
+  const bubble = el("div", "bubble filter-bubble");
+  bubble.append(el("div", "filter-result-title", `⚡ ${labels || "Filters"} · ${dishes.length} safe dish${dishes.length === 1 ? "" : "es"}`));
+  if (!dishes.length) {
+    bubble.append(el("p", "muted", "No dishes match all of those filters right now. Try removing one."));
+  }
+  dishes.forEach((dish) => {
+    const row = el("div", "filter-dish");
+    const info = el("div", "filter-dish-info");
+    info.append(el("span", "filter-dish-name", dish.name));
+    const spice = dish.spice_level >= 4 ? " · 🌶️ spicy" : "";
+    info.append(el("span", "filter-dish-meta", `${dish.restaurant} · ₹${dish.price} · ${dish.eta_minutes} min · ⭐ ${dish.rating}${spice}`));
+    const add = el("button", "btn primary small filter-add", "Add");
+    add.type = "button";
+    add.addEventListener("click", async () => {
+      if (add.disabled) return;
+      add.disabled = true;
+      try {
+        const response = await api("/api/cart/item", { dish_id: dish.dish_id, quantity: 1, mode: "add" });
+        const result = await response.json().catch(() => ({}));
+        if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+        if (!response.ok) { toast(result.error || "Could not add that dish.", "error"); return; }
+        showCart(result);
+        toast(`${dish.name} added to your cart.`, "success");
+      } catch (_) {
+        toast("Network error while adding to cart.", "error");
+      } finally {
+        add.disabled = false;
+      }
+    });
+    row.append(info, add);
+    bubble.append(row);
+  });
+  msg.append(avatar, bubble);
+  $("chat").append(msg);
+  scrollChat();
+}
+
+function bindFilters() {
+  $("filterChips").addEventListener("click", async (event) => {
+    const chip = event.target.closest(".filter-chip");
+    if (!chip) return;
+    const key = chip.dataset.filter;
+    if (activeFilters.has(key)) activeFilters.delete(key); else activeFilters.add(key);
+    chip.setAttribute("aria-pressed", String(activeFilters.has(key)));
+    if (!activeFilters.size) return;
+    const query = [...activeFilters].map((k) => `filter=${encodeURIComponent(k)}`).join("&");
+    try {
+      const response = await api(`/api/filters?${query}`);
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+      if (!response.ok) { toast(data.error || "Could not apply filters.", "error"); return; }
+      renderFilterBubble(data);
+    } catch (_) {
+      toast("Network error while filtering dishes.", "error");
+    }
+  });
 }
 
 // ---------- cart ----------
@@ -383,6 +485,7 @@ function renderOrders() {
   const list = [...ordersState.values()].sort((a, b) => b.order_id - a.order_id);
   $("ordersCount").hidden = !list.length;
   $("ordersCount").textContent = String(list.length);
+  $("reorderBtn").hidden = !list.length;
 
   if (!list.length) {
     const empty = el("div", "orders-empty");
@@ -502,6 +605,51 @@ async function refreshOrders() {
   } catch (_) { /* keep current list */ }
 }
 
+function bindLocation() {
+  $("useLocation").addEventListener("click", () => {
+    const button = $("useLocation");
+    if (!navigator.geolocation) {
+      toast("Location is not available in this browser.", "error");
+      return;
+    }
+    button.disabled = true;
+    button.textContent = "📍 Locating…";
+    navigator.geolocation.getCurrentPosition(async (position) => {
+      try {
+        const response = await api("/api/location", {
+          lat: position.coords.latitude, lng: position.coords.longitude,
+        });
+        const data = await response.json().catch(() => ({}));
+        if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+        if (!response.ok) {
+          toast(data.error || "Could not use that location.", "error");
+          return;
+        }
+        if (data.city_changed) {
+          toast(`Location set to ${data.city}. Cart cleared because the city changed.`, "info");
+        } else {
+          toast(`Location set to ${data.city} (${data.distance_km} km away). ETAs updated.`, "success");
+        }
+        await show();
+      } catch (_) {
+        toast("Network error while updating location.", "error");
+      } finally {
+        button.disabled = false;
+        button.textContent = "📍 Use my location";
+      }
+    }, (error) => {
+      button.disabled = false;
+      button.textContent = "📍 Use my location";
+      const messages = {
+        1: "Location permission was blocked.",
+        2: "Your location is unavailable.",
+        3: "Location request timed out.",
+      };
+      toast(messages[error.code] || "Could not get your location.", "error");
+    }, { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 });
+  });
+}
+
 function bindOrders() {
   $("orders").addEventListener("click", async (event) => {
     const button = event.target.closest(".cancel-btn");
@@ -524,6 +672,363 @@ function bindOrders() {
       button.disabled = false;
     }
   });
+}
+
+// ---------- group orders ----------
+function groupIdFromPath() {
+  const match = /^\/g\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname);
+  return match ? match[1] : null;
+}
+
+function resetGroupView() {
+  groupState = null;
+  groupMenuDishes = [];
+  groupDeadline = 0;
+  $("groupPanel").hidden = true;
+  $("groupPanel").textContent = "";
+  $("groupIdle").hidden = false;
+  $("groupCreate").hidden = true;
+  $("groupStartBtn").hidden = false;
+  $("groupBadge").hidden = true;
+  if (groupIdFromPath()) history.replaceState({}, "", "/");
+}
+
+function formatCountdown(seconds) {
+  const safe = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+async function groupRequest(path, body) {
+  try {
+    const response = body !== undefined ? await api(path, body) : await api(path);
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) { forceLogout("Session expired. Please log in again."); return null; }
+    if (!response.ok) { toast(data.error || "Could not update the group order.", "error"); return null; }
+    return data;
+  } catch (_) {
+    toast("Network error while updating the group order.", "error");
+    return null;
+  }
+}
+
+async function loadGroup(groupId, silent) {
+  try {
+    const response = await api(`/api/groups/${encodeURIComponent(groupId)}`);
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+    if (!response.ok) {
+      if (!silent) toast(data.error || "Group order not found.", "error");
+      if (groupIdFromPath()) history.replaceState({}, "", "/");
+      resetGroupView();
+      return;
+    }
+    let dishes = [];
+    if (data.status === "OPEN" && data.is_member && !data.expired) {
+      const menuResponse = await api(`/api/groups/${encodeURIComponent(groupId)}/menu`);
+      if (menuResponse.ok) {
+        const menu = await menuResponse.json().catch(() => ({}));
+        dishes = menu.dishes || [];
+      }
+    }
+    groupMenuDishes = dishes;
+    renderGroup(data);
+  } catch (_) {
+    if (!silent) toast("Network error while loading the group order.", "error");
+  }
+}
+
+function renderGroup(g) {
+  groupState = g;
+  groupDeadline = g.status === "OPEN" && g.expires_in_seconds > 0
+    ? Date.now() + g.expires_in_seconds * 1000 : 0;
+  $("groupIdle").hidden = true;
+  const panel = $("groupPanel");
+  panel.hidden = false;
+  panel.textContent = "";
+
+  const badge = $("groupBadge");
+  badge.hidden = false;
+  badge.textContent = g.status === "OPEN" ? "LIVE" : g.status;
+  $("groupBadge").className = "badge";
+
+  const top = el("div", "group-top");
+  top.append(el("strong", "", g.restaurant_name || "Group order"));
+  const pillClass = g.status === "OPEN" ? "status-open" : (g.status === "CONFIRMED" ? "status-delivered" : "status-cancelled");
+  top.append(el("span", `status-pill ${pillClass}`, g.status === "OPEN" ? "LIVE" : g.status));
+  panel.append(top);
+
+  if (g.status === "OPEN") {
+    const share = el("div", "group-share");
+    const link = `${location.origin}${g.share_path}`;
+    const input = el("input");
+    input.type = "text";
+    input.readOnly = true;
+    input.value = link;
+    input.setAttribute("aria-label", "Share link");
+    const copy = el("button", "btn ghost small", "Copy");
+    copy.type = "button";
+    copy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(link);
+        toast("Share link copied!", "success");
+      } catch (_) {
+        input.select();
+        try {
+          document.execCommand("copy");
+          toast("Share link copied!", "success");
+        } catch (_) {
+          toast(`Copy this link: ${link}`, "info");
+        }
+      }
+    });
+    share.append(input, copy);
+    panel.append(share);
+
+    const meta = el("p", "group-meta");
+    meta.append(document.createTextNode("⏳ Expires in "));
+    const timer = el("span", "group-timer", formatCountdown(g.expires_in_seconds));
+    timer.id = "groupExpiry";
+    meta.append(timer);
+    panel.append(meta);
+  }
+
+  const members = g.members || [];
+  panel.append(el("p", "group-meta",
+    `👥 ${members.length} member${members.length === 1 ? "" : "s"}: ${members.map((m) => m.email || `user ${m.user_id}`).join(", ")}`));
+
+  if (g.status === "CONFIRMED") {
+    panel.append(el("div", "group-done", `✅ Confirmed as order #${g.order_id}. Track it under Orders.`));
+    const done = el("button", "btn ghost small wide", "Done — back to my orders");
+    done.type = "button";
+    done.addEventListener("click", () => {
+      resetGroupView();
+    });
+    panel.append(done);
+    return;
+  }
+
+  if (g.status === "EXPIRED") {
+    panel.append(el("p", "group-note", "⏰ This share link has expired, so nobody can add dishes or confirm it."));
+    const again = el("button", "btn ghost small wide", "Start a new group order");
+    again.type = "button";
+    again.addEventListener("click", () => {
+      resetGroupView();
+    });
+    panel.append(again);
+    return;
+  }
+
+  if (!g.is_member) {
+    panel.append(el("p", "group-note", "Join to add your dishes. Every dish in this group must fit your diet and allergens too."));
+    const join = el("button", "btn primary small wide", "Join group order");
+    join.type = "button";
+    join.addEventListener("click", async () => {
+      join.disabled = true;
+      const data = await groupRequest(`/api/groups/${encodeURIComponent(g.group_id)}/join`, {});
+      if (data) {
+        toast("You joined the group order.", "success");
+        await loadGroup(g.group_id, true);
+      } else {
+        join.disabled = false;
+      }
+    });
+    panel.append(join);
+  }
+
+  const items = g.items || [];
+  if (items.length) {
+    const list = el("div", "group-items");
+    items.forEach((item) => {
+      const row = el("div", "group-item");
+      const main = el("div", "gi-main");
+      main.append(el("span", "gi-name", `${item.quantity} × ${item.name}`));
+      main.append(el("span", "gi-sub", `₹${item.line_total} · added by ${item.added_by}`));
+      const controls = el("div", "gi-controls");
+      const isMine = item.member_id === profile.user_id;
+      if (g.is_member && isMine) {
+        const dec = el("button", "qty-btn", "−");
+        dec.type = "button";
+        dec.setAttribute("aria-label", `Decrease ${item.name}`);
+        dec.addEventListener("click", async () => {
+          dec.disabled = true;
+          const data = await groupRequest(`/api/groups/${encodeURIComponent(g.group_id)}/items`,
+            { dish_id: item.dish_id, quantity: item.quantity - 1, mode: "set" });
+          if (data) await loadGroup(g.group_id, true); else dec.disabled = false;
+        });
+        const inc = el("button", "qty-btn", "+");
+        inc.type = "button";
+        inc.setAttribute("aria-label", `Increase ${item.name}`);
+        inc.addEventListener("click", async () => {
+          inc.disabled = true;
+          const data = await groupRequest(`/api/groups/${encodeURIComponent(g.group_id)}/items`,
+            { dish_id: item.dish_id, quantity: item.quantity + 1, mode: "set" });
+          if (data) await loadGroup(g.group_id, true); else inc.disabled = false;
+        });
+        controls.append(dec, inc);
+      }
+      if (g.is_owner || isMine) {
+        const remove = el("button", "remove-btn", "✕");
+        remove.type = "button";
+        remove.setAttribute("aria-label", `Remove ${item.name}`);
+        remove.addEventListener("click", async () => {
+          remove.disabled = true;
+          const data = await groupRequest(`/api/groups/${encodeURIComponent(g.group_id)}/items/remove`,
+            { dish_id: item.dish_id, member_id: item.member_id });
+          if (data) await loadGroup(g.group_id, true); else remove.disabled = false;
+        });
+        controls.append(remove);
+      }
+      row.append(main, controls);
+      list.append(row);
+    });
+    panel.append(list);
+    const total = el("div", "group-total");
+    total.append(el("span", "", "Group total"));
+    total.append(el("strong", "", `₹${g.total}`));
+    panel.append(total);
+  } else {
+    panel.append(el("p", "group-meta", "No dishes yet. Add something from the menu."));
+  }
+
+  if ((g.issues || []).length) {
+    const issues = el("div", "group-issues");
+    issues.append(el("strong", "", "Blocked until fixed:"));
+    g.issues.forEach((issue) => issues.append(el("span", "", `${issue.name}: ${issue.reason}`)));
+    panel.append(issues);
+  }
+  if (g.restaurant_closed) {
+    panel.append(el("p", "group-issues", "The restaurant is closed right now."));
+  }
+
+  if (g.is_member) {
+    if (groupMenuDishes.length) {
+      const addRow = el("div", "group-add-row");
+      const select = el("select");
+      select.setAttribute("aria-label", "Choose a dish safe for everyone");
+      groupMenuDishes.forEach((dish) => {
+        const option = el("option", "", `${dish.name} · ₹${dish.price}`);
+        option.value = dish.dish_id;
+        select.append(option);
+      });
+      const add = el("button", "btn primary small", "Add");
+      add.type = "button";
+      add.addEventListener("click", async () => {
+        if (!select.value) return;
+        add.disabled = true;
+        const data = await groupRequest(`/api/groups/${encodeURIComponent(g.group_id)}/items`,
+          { dish_id: select.value, quantity: 1, mode: "add" });
+        if (data) {
+          toast("Dish added to the group order.", "success");
+          await loadGroup(g.group_id, true);
+        } else {
+          add.disabled = false;
+        }
+      });
+      addRow.append(select, add);
+      panel.append(addRow);
+    } else {
+      panel.append(el("p", "group-meta", "No dishes at this restaurant are safe for everyone in the group right now."));
+    }
+  }
+
+  if (g.is_owner) {
+    const confirm = el("button", "btn primary small wide",
+      `✅ Confirm group order (₹${g.total})`);
+    confirm.type = "button";
+    confirm.disabled = !items.length || (g.issues || []).length > 0 || g.restaurant_closed;
+    confirm.addEventListener("click", async () => {
+      if (!window.confirm(`Place this group order for ₹${g.total}?`)) return;
+      const highValue = g.total > 2000;
+      if (highValue && !window.confirm("This group order is above ₹2,000. Confirm a second time to place it?")) return;
+      confirm.disabled = true;
+      const data = await groupRequest(`/api/groups/${encodeURIComponent(g.group_id)}/confirm`,
+        { confirm_high_value: highValue });
+      if (data) {
+        toast(`Group order #${data.order_id} placed! 🎉`, "success");
+        refreshOrders();
+        await loadGroup(g.group_id, true);
+      } else {
+        confirm.disabled = false;
+      }
+    });
+    panel.append(confirm);
+    panel.append(el("p", "muted tiny center", "Only you, the owner, can confirm. Friends can only add or remove dishes."));
+  }
+}
+
+async function initGroupView() {
+  const id = (groupState && groupState.group_id) || groupIdFromPath();
+  if (id) await loadGroup(id, true);
+  else resetGroupView();
+}
+
+function tickGroupTimer() {
+  if (!groupState || groupState.status !== "OPEN" || !groupDeadline) return;
+  const left = Math.ceil((groupDeadline - Date.now()) / 1000);
+  const timer = $("groupExpiry");
+  if (timer) timer.textContent = formatCountdown(left);
+  if (left <= 0) {
+    groupDeadline = 0;
+    const id = groupState.group_id;
+    loadGroup(id, true);
+  }
+}
+
+function bindGroup() {
+  $("groupStartBtn").addEventListener("click", async () => {
+    $("groupStartBtn").disabled = true;
+    try {
+      const response = await api("/api/restaurants");
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+      if (!response.ok) { toast(data.error || "Could not load restaurants.", "error"); return; }
+      const select = $("groupRestaurant");
+      select.textContent = "";
+      (data.restaurants || []).forEach((r) => {
+        const option = el("option", "", `${r.name} · ${r.cuisine} · ⭐ ${r.rating}`);
+        option.value = r.restaurant_id;
+        select.append(option);
+      });
+      if (!select.options.length) { toast("No open restaurants in your city right now.", "info"); return; }
+      $("groupStartBtn").hidden = true;
+      $("groupCreate").hidden = false;
+    } catch (_) {
+      toast("Network error while loading restaurants.", "error");
+    } finally {
+      $("groupStartBtn").disabled = false;
+    }
+  });
+
+  $("groupCancelBtn").addEventListener("click", () => {
+    $("groupCreate").hidden = true;
+    $("groupStartBtn").hidden = false;
+  });
+
+  $("groupCreateBtn").addEventListener("click", async () => {
+    const button = $("groupCreateBtn");
+    const restaurantId = $("groupRestaurant").value;
+    if (!restaurantId) return;
+    button.disabled = true;
+    try {
+      const data = await groupRequest("/api/groups", { restaurant_id: restaurantId });
+      if (!data) return;
+      toast("Group link created — share it with friends!", "success");
+      history.replaceState({}, "", data.share_path);
+      groupState = data;
+      await loadGroup(data.group_id, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  setInterval(tickGroupTimer, 1000);
+  setInterval(() => {
+    if (token && groupState && groupState.status === "OPEN" && !document.hidden) {
+      loadGroup(groupState.group_id, true);
+    }
+  }, 12000);
 }
 
 // ---------- chat ----------
@@ -779,6 +1284,29 @@ function bindChat() {
     $("message").focus();
   });
 
+  $("reorderBtn").addEventListener("click", async () => {
+    const button = $("reorderBtn");
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = "Rebuilding your usual…";
+    try {
+      const response = await api("/api/reorder", {});
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+      if (!response.ok) { toast(data.error || "Could not reorder.", "error"); return; }
+      showCart(data);
+      const skipped = (data.skipped || []).length;
+      toast(`Cart rebuilt from order #${data.from_order}.` +
+        (skipped ? ` Skipped ${skipped} item${skipped > 1 ? "s" : ""} that no longer fit.` : ""),
+        "success");
+    } catch (_) {
+      toast("Network error while reordering.", "error");
+    } finally {
+      button.disabled = false;
+      button.textContent = "🔁 My usual — reorder my last meal";
+    }
+  });
+
   $("logout").addEventListener("click", () => {
     activeTracks.forEach((controller) => controller.abort());
     activeTracks.clear();
@@ -823,6 +1351,9 @@ function init() {
   bindAuth();
   bindChat();
   bindOrders();
+  bindLocation();
+  bindFilters();
+  bindGroup();
   bindSpeech();
   if (token) show(); else showAuth();
 }
