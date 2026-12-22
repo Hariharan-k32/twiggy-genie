@@ -5,7 +5,8 @@ from collections import defaultdict, deque
 from starlette.responses import JSONResponse
 
 # path -> requests allowed per minute per client
-LIMITS = {"/api/login": 10, "/api/signup": 10, "/api/eval/token": 120, "/api/chat": 30}
+LIMITS = {"/api/login": 10, "/api/signup": 10, "/api/eval/token": 120, "/api/chat": 30,
+          "/api/cart/item": 120}
 MAX_BODY = 64 * 1024
 HEADERS = [
     (b"content-security-policy", b"default-src 'self'; frame-ancestors 'none'; base-uri 'none'"),
