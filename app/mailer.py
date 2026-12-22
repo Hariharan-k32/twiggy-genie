@@ -10,7 +10,10 @@ user and never contain the code.
 import json
 import os
 import smtplib
+import socket
 import ssl
+import sys
+import urllib.error
 import urllib.request
 from email.message import EmailMessage
 
@@ -41,6 +44,47 @@ def message_text(code: str) -> str:
     )
 
 
+def _safe_reason(error: Exception) -> str:
+    """A short diagnostic category, never the exception text (which may contain secrets)."""
+    if isinstance(error, urllib.error.HTTPError):
+        return f"HTTP {error.code}"
+    if isinstance(error, urllib.error.URLError):
+        reason = error.reason
+        if isinstance(reason, socket.gaierror):
+            return "DNS lookup failed"
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            return "timed out"
+        if isinstance(reason, ssl.SSLError):
+            return "TLS failed"
+        return f"network error ({type(reason).__name__})"
+    if isinstance(error, smtplib.SMTPAuthenticationError):
+        return f"authentication rejected ({error.smtp_code})"
+    if isinstance(error, smtplib.SMTPSenderRefused):
+        return f"sender refused ({error.smtp_code})"
+    if isinstance(error, smtplib.SMTPRecipientsRefused):
+        return "recipient refused"
+    if isinstance(error, smtplib.SMTPConnectError):
+        return f"connect failed ({error.smtp_code})"
+    if isinstance(error, smtplib.SMTPServerDisconnected):
+        return "server disconnected"
+    if isinstance(error, socket.gaierror):
+        return "DNS lookup failed"
+    if isinstance(error, (TimeoutError, socket.timeout)):
+        return "timed out"
+    if isinstance(error, ConnectionRefusedError):
+        return "connection refused"
+    if isinstance(error, ssl.SSLError):
+        return "TLS failed"
+    return type(error).__name__
+
+
+def _log_failure(provider_name: str, error: Exception) -> None:
+    """Write a safe failure category to the server log.
+    Never logs the code, password, recipient, sender or the raw exception text."""
+    print(f"email delivery failed ({provider_name}): {_safe_reason(error)}",
+          file=sys.stderr, flush=True)
+
+
 def _send_resend(to_email: str, code: str) -> None:
     api_key = os.getenv("RESEND_API_KEY", "").strip()
     sender = os.getenv("MAIL_FROM", "").strip()
@@ -63,7 +107,8 @@ def _send_resend(to_email: str, code: str) -> None:
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
             response.read()
-    except Exception:
+    except Exception as error:
+        _log_failure("resend", error)
         raise EmailError("could not send the verification email; try again later") from None
 
 
@@ -93,7 +138,8 @@ def _send_smtp(to_email: str, code: str) -> None:
                 if user:
                     server.login(user, password)
                 server.send_message(message)
-    except Exception:
+    except Exception as error:
+        _log_failure("smtp", error)
         raise EmailError("could not send the verification email; try again later") from None
 
 

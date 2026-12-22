@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import smtplib
 import time
 
 os.environ.setdefault("DB_PATH", ":memory:")
@@ -95,6 +96,48 @@ def test_signup_sends_hashed_code_and_issues_token_only_after_verification(mailb
     assert again.status_code == 400 and "invalid or expired" in again.json()["error"]
     captured = capsys.readouterr()
     assert code not in captured.out and code not in captured.err
+
+
+def test_smtp_failure_logs_only_a_safe_reason(monkeypatch, capsys):
+    class RejectedSMTP:
+        def __init__(self, host, port, timeout):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def ehlo(self):
+            pass
+
+        def has_extn(self, name):
+            return True
+
+        def starttls(self, context=None):
+            pass
+
+        def login(self, user, password):
+            raise smtplib.SMTPAuthenticationError(535, b"5.7.8 bad credentials")
+
+        def send_message(self, message):
+            pass
+
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.setenv("MAIL_FROM", "sender@example.com")
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("SMTP_USER", "sender@example.com")
+    monkeypatch.setenv("SMTP_PASSWORD", "super-secret-app-password")
+    monkeypatch.setattr(mailer.smtplib, "SMTP", RejectedSMTP)
+
+    with pytest.raises(mailer.EmailError):
+        mailer.send_otp_email("person@example.com", "654321")
+
+    err = capsys.readouterr().err
+    assert "email delivery failed (smtp): authentication rejected (535)" in err
+    for secret in ("super-secret-app-password", "654321", "person@example.com", "sender@example.com"):
+        assert secret not in err
 
 
 def test_login_checks_password_first_and_then_requires_email_code(mailbox):
