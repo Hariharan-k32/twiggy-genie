@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: twiggy-genie
+    name: twiggy-genie-k32
     runtime: docker
     plan: free
     region: singapore
