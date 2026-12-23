@@ -6,6 +6,8 @@
 | Cross-site scripting | textContent only, Content-Security-Policy |
 | CSRF | bearer header, no cookies |
 | Reading others' orders (IDOR) | every query filters by user_id (tested) |
+| Others' favourites, ratings, insights | all scoped to the bearer user; rating only on own DELIVERED orders (tested) |
+| Profile tampering | allowlist accepts only diet, allergens, budget; city/address rejected |
 | Password theft | scrypt with salt; tokens stored hashed |
 | Brute force, spam | per-client rate limits |
 | Huge requests | 64 KB limit on declared length (the MCP SDK also caps bodies) |

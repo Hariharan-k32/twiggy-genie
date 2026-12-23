@@ -2,24 +2,20 @@
 
     Browser --SSE--> Genie agent --MCP (Streamable HTTP, user token)--> MCP tools --> shop.py --> SQLite / Postgres
     Claude / Cursor / Inspector --------------MCP-------------------------^
-    Browser --REST--> app/web.py (cart, orders, payments, location, reorder, filters, groups) --> shop.py / rules.py / payments.py
-    Server --HTTPS--> email sender (webhook, Resend, Brevo or SMTP; 6-digit login code only)
-    Server --local--> segno QR SVG, web/images food photos
+    Browser --REST--> app/web.py (cart, orders, favourites, insights, profile, location, reorder, filters, groups) --> shop.py / rules.py
+    Server --local--> web/images food photos
 
 | File | Job |
 |---|---|
 | app/rules.py | diet, allergen, opening, ETA, meal-window rules (pure functions) |
-| app/shop.py | search, cart, preview, order, tracking, location, reorder, meal picks, quick filters, group orders |
-| app/server.py | 8 MCP tools, typed schemas, auth + OTP endpoints (MCP contracts unchanged) |
+| app/shop.py | search, cart, preview, order, tracking, location, reorder, meal picks, quick filters, favourites, ratings, insights, profile updates, group orders |
+| app/server.py | 8 MCP tools, typed schemas, password signup/login endpoints (MCP contracts unchanged) |
 | app/agent.py | model loop and the confirmation gate |
 | app/llm.py | streaming OpenAI-compatible client with 429 model fallback |
-| app/web.py, web/ | chat UI, cart, food cards, location button, filters, group panel, live tracking, OTP step, demo payment panel |
+| app/web.py, web/ | chat UI, cart, food cards, favourites, insights, profile editor, location button, filters, group panel with bill split, live tracking, order ratings |
 | app/db.py | SQLite locally / Postgres in production, schema and query API |
 | app/security.py | rate limits, size limit, security headers (strict CSP unchanged) |
-| app/otp.py | OTP challenge rules: hashed 6-digit code, 5-minute expiry, single use, 5 attempts, 60-second resend |
-| app/mailer.py | email delivery via an HTTPS webhook, Resend, Brevo or SMTP from environment variables; never logs codes; logs only safe failure categories |
 | app/images.py | dish name to local representative photo mapping (placeholder fallback) |
-| app/payments.py | demo UPI link, local QR generation with `segno`, server-total demo payment state |
 | evals/run.py | 40-intent eval runner in local (in-process) mode and remote (public web API) mode |
 
 ## Decisions
@@ -57,29 +53,38 @@
   conflicting joins, and confirmation (fail closed). Only `owner_id` can confirm; others get
   403. Confirmation re-checks everything inside the lock and creates an ordinary order owned
   by the owner; trades above ₹2,000 need the second `confirm_high_value` confirmation.
-  Each member can change/remove their own lines and the owner can remove any line.
+  Each member can change/remove their own lines and the owner can remove any line. `shares` in the
+  group summary attributes each member's dish quantity and subtotal (sum equals `total`), so the
+  bill split is derived from stored lines with no payment step.
 - **Food cards (feature 7):** `app/images.py` maps dish name/veg type to a local photo in
   `web/images/` (all credited in `CREDITS.md`, including Wikimedia Commons license links) or
   `placeholder.svg`. The server adds `image` to suggestions, filter results and group menus; the
   card always prints "Representative image", never claims the photo is the restaurant's dish, and
   falls back to the placeholder on load error. `/images/{filename}` only serves allowlisted local
   names matching a strict regex; no remote URLs.
-- **Email OTP (feature 8):** signup and login check the password first, then call
-  `otp.start_challenge` and the mailer. The browser gets a challenge id, masked email and timers,
-  never the code or a token until `/api/otp/verify`. Codes are 6 random digits stored only as an
-  HMAC-SHA256 hash keyed by `OTP_HASH_KEY` (ephemeral fallback), expire in 300 s, are consumed on
-  first correct verify, allow 5 wrong attempts and have a 60 s resend wait. Starting/resent
-  challenges invalidate older unused codes; resend resets attempts and replaces the code. Email
-  credentials come only from environment variables (HTTPS webhook, Resend, Brevo or SMTP). Missing provider → 503;
-  signup rolls back the new user if the email fails. `/api/eval/token` and all 8 MCP tools still
-  need no OTP or payment.
-- **Demo UPI payment (feature 9):** `payments` table stores one row per order (server order total,
-  placeholder UPI id, status, unguessable QR token). `GET /api/orders/{id}/payment` creates/reads
-  it; `POST .../payment/simulate` takes no body fields and only flips the status to `DEMO_PAID`
-  ("Demo paid"); both require the order owner and reject cancelled orders (for payment). The
-  `upi://pay` link and the QR (pure-Python `segno`, SVG served by our own `/api/payments/qr/{token}`
-  route so `<img>` works under the CSP) use the placeholder UPI id and the server total, and the
-  panel shows "DEMO: do not send money". No PIN, card, CVV or bank fields exist in the API or UI.
+- **Favourites (feature 8):** a `favorites(user_id, dish_id)` table. Adding re-checks the dish
+  through `_blocked` (only currently safe dishes can be saved); listing re-checks each saved dish
+  against the current profile and reports `available` plus a reason, so stricter profile edits
+  flag favourites instead of silently breaking them. Owner-scoped; adding from the sidebar goes
+  through the normal cart guard.
+- **Order ratings (feature 9):** `order_ratings(order_id, user_id, stars, note, created_at)`.
+  `POST /api/orders/{id}/rating` uses `track_order` for ownership, requires `DELIVERED` (so
+  cancelled or in-progress orders are rejected), validates whole stars 1–5 and collapses/limits
+  the optional note to 140 chars. Re-rating updates the single row via SELECT + UPDATE/INSERT
+  (Postgres-safe without extra SQL translation). `GET /api/orders` attaches `rating`; the
+  `track_order` MCP output is unchanged.
+- **Spending insights (feature 10):** `GET /api/insights` aggregates only the user's own
+  non-cancelled orders: IST this-month and last-30-day totals, all-time total/count/average, top
+  dish by quantity and top restaurant by spend. No LLM call; sidebar refreshes after order and
+  cancel events.
+- **Editable profile (feature 11):** `POST /api/profile` accepts only `diet`, `allergens` and
+  `budget` (same rules as signup); `city`, `address`, coordinates and email are rejected by an
+  allowlist. Updates run inside the lock, delete any cart lines that became unsafe and clear
+  pending confirmations, returning `removed_from_cart`. City changes remain exclusive to the
+  browser geolocation endpoint.
+- **Password-only auth:** signup and login return a normal bearer token directly. OTP codes,
+  email sending and demo UPI payments were removed, along with their routes, tables and env
+  variables; `/api/eval/token` and all 8 MCP tools need no account or payment.
 - **Remote evals:** `evals/run.py` can run the same 40 intents over the public HTTP API
   (`EVAL_BASE_URL`) without local app keys or DB; in that mode the high-value second confirmation
   is judged from the server-side cart total. README records the real run results.
@@ -95,16 +100,7 @@
   (browser location updates lat/lng when the user opts in).
 - Group panels refresh by polling every 12 seconds (no websocket/SSE for group state), and
   expired/confirmed group rows are kept for history rather than deleted.
-- Email OTP login only works when an email provider is configured on the server (HTTPS webhook, Resend, Brevo
-  or SMTP keys above). Locally or on a deployment without those keys, signup/login return 503;
-  MCP and eval tokens still work. Render free web services block outbound SMTP ports, so use an
-  HTTPS provider (webhook, Resend or Brevo) there; SMTP needs a paid instance. The mailer logs only a
-  safe failure category (for example `HTTP 403` or `authentication rejected (535)`), never a code,
-  password, recipient or raw exception text.
-- The QR endpoint is readable by anyone holding the unguessable per-payment token, because an
-  `<img>` tag cannot send the Authorization header. The token only reveals the demo UPI id and
-  the order amount, and the payment panel endpoints remain owner-only.
-- Demo payments never move real money and do not contact any UPI or payment provider; "Demo paid"
-  is only a status label in our database. `DEMO_UPI_ID` must stay a placeholder.
-- With `OTP_HASH_KEY` unset, restarting the server invalidates unused codes (safe, but users must
-  request a new one); set it in production.
+- Password-only accounts have no email verification, logout-everywhere or password reset; the
+  password is stored as a salted scrypt hash and tokens are stored hashed.
+- Favourites are stored as dish ids only; they never place orders or reserve stock. Bill split
+  shares are informational and no payment is collected anywhere in the app.

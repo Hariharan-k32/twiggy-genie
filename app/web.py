@@ -7,7 +7,7 @@ from pathlib import Path
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
-from app import agent, auth, db, payments, shop
+from app import agent, auth, db, shop
 from app.rules import ShopError
 
 WEB = Path(__file__).resolve().parent.parent / "web"
@@ -264,50 +264,86 @@ async def orders(request: Request):
     if not rows:
         return JSONResponse({"orders": []})
     names = {r["id"]: r["name"] for r in db.all_rows("SELECT id, name FROM restaurants")}
-    paid = {r["order_id"]: r["status"] for r in
-            db.all_rows("SELECT order_id, status FROM payments WHERE user_id=?", user_id)}
+    ratings = {r["order_id"]: {"stars": r["stars"], "note": r["note"]} for r in
+               db.all_rows("SELECT order_id, stars, note FROM order_ratings WHERE user_id=?", user_id)}
     result = []
     for row in rows:
         order = shop.track_order(user_id, row["id"])
         order["restaurant_name"] = names.get(row["restaurant_id"])
-        order["payment_status"] = paid.get(row["id"], "PENDING")
-        order["payment_label"] = payments.STATUS_LABELS.get(order["payment_status"], order["payment_status"])
+        order["rating"] = ratings.get(row["id"])
         result.append(order)
     return JSONResponse({"orders": result})
 
 
-async def payment_get(request: Request):
-    """Demo UPI payment details for one of the user's orders (server-side total)."""
+async def rate_order(request: Request):
+    """Rate one of the user's own delivered orders."""
     _, user_id = bearer(request)
     if user_id is None:
         return JSONResponse({"error": "log in first"}, 401)
     try:
-        info = payments.payment_info(user_id, int(request.path_params["order_id"]))
-    except ShopError:
-        return JSONResponse({"error": "order not found"}, 404)
-    return JSONResponse(info)
-
-
-async def payment_simulate(request: Request):
-    """Mark a demo payment as paid. Accepts no amount, PIN, card or bank details."""
-    _, user_id = bearer(request)
-    if user_id is None:
-        return JSONResponse({"error": "log in first"}, 401)
-    try:
-        info = payments.simulate_payment(user_id, int(request.path_params["order_id"]))
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError
+        rating = shop.rate_order(user_id, request.path_params["order_id"], body.get("stars"),
+                                 body.get("note", ""))
     except ShopError as error:
-        if "order not found" in str(error):
+        if str(error) == "order not found":
             return JSONResponse({"error": "order not found"}, 404)
         return JSONResponse({"error": str(error)}, 400)
-    return JSONResponse(info)
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        return JSONResponse({"error": "bad request"}, 400)
+    return JSONResponse(rating)
 
 
-async def payment_qr(request: Request):
-    """Serve the locally generated QR SVG for a payment token (no auth header on <img>)."""
-    svg = payments.qr_svg(str(request.path_params["token"]))
-    if svg is None:
-        return JSONResponse({"error": "not found"}, 404)
-    return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+async def favorites(request: Request):
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    return JSONResponse(shop.list_favorites(user_id))
+
+
+async def favorite_set(request: Request):
+    """Save or remove a favourite dish (only dishes safe for the profile can be saved)."""
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError
+        favorite = body.get("favorite", True)
+        if not isinstance(favorite, bool):
+            raise ShopError("favorite must be true or false")
+        result = shop.set_favorite(user_id, str(body["dish_id"]), favorite)
+    except ShopError as error:
+        return JSONResponse({"error": str(error)}, 400)
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        return JSONResponse({"error": "bad request"}, 400)
+    return JSONResponse(result)
+
+
+async def spending_insights(request: Request):
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    return JSONResponse(shop.insights(user_id))
+
+
+async def update_profile(request: Request):
+    """Edit diet, allergens and budget. City and address cannot be changed here."""
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError
+        result = shop.update_profile(user_id, body)
+    except ShopError as error:
+        return JSONResponse({"error": str(error)}, 400)
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        return JSONResponse({"error": "bad request"}, 400)
+    return JSONResponse(result)
 
 
 async def cancel(request: Request):
@@ -393,8 +429,10 @@ def register(mcp) -> None:
     mcp.custom_route("/g/{group_id}", methods=["GET"])(group_page)
     mcp.custom_route("/api/chat", methods=["POST"])(chat)
     mcp.custom_route("/api/orders", methods=["GET"])(orders)
-    mcp.custom_route("/api/orders/{order_id:int}/payment", methods=["GET"])(payment_get)
-    mcp.custom_route("/api/orders/{order_id:int}/payment/simulate", methods=["POST"])(payment_simulate)
-    mcp.custom_route("/api/payments/qr/{token}", methods=["GET"])(payment_qr)
+    mcp.custom_route("/api/orders/{order_id:int}/rating", methods=["POST"])(rate_order)
     mcp.custom_route("/api/orders/{order_id:int}/cancel", methods=["POST"])(cancel)
     mcp.custom_route("/api/orders/{order_id:int}/events", methods=["GET"])(track)
+    mcp.custom_route("/api/favourites", methods=["GET"])(favorites)
+    mcp.custom_route("/api/favourites", methods=["POST"])(favorite_set)
+    mcp.custom_route("/api/insights", methods=["GET"])(spending_insights)
+    mcp.custom_route("/api/profile", methods=["POST"])(update_profile)

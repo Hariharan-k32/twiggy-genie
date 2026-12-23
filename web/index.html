@@ -114,21 +114,7 @@
       <p id="error" class="form-error" role="alert"></p>
       <button id="authSubmit" type="submit" class="btn primary wide">Log in</button>
     </form>
-    <form id="otpForm" class="otp-form" hidden novalidate>
-      <p id="otpSent" class="otp-sent"></p>
-      <label class="field">
-        <span>6-digit verification code</span>
-        <input id="otpCode" class="otp-input" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
-               autocomplete="one-time-code" placeholder="123456" aria-describedby="otpSent otpError">
-      </label>
-      <p id="otpError" class="form-error" role="alert"></p>
-      <button id="otpVerify" type="submit" class="btn primary wide">Verify &amp; continue</button>
-      <div class="otp-actions">
-        <button id="otpResend" type="button" class="btn ghost small" disabled>Resend code</button>
-        <button id="otpBack" type="button" class="link-btn">Use a different email</button>
-      </div>
-    </form>
-    <p class="auth-note">🔒 We email a 6-digit code after your password. Ordering is confirmed in chat — Genie never places an order without your yes.</p>
+    <p class="auth-note">🔒 Your password is stored only as a salted hash. Ordering is confirmed in chat — Genie never places an order without your yes.</p>
   </section>
 </main>
 
@@ -182,15 +168,60 @@
 
     <aside class="sidebar" aria-label="Cart, orders and profile">
       <section class="card profile-card" aria-label="Your profile">
-        <div class="profile-avatar" id="profileAvatar" aria-hidden="true">🙂</div>
-        <div class="profile-info">
-          <strong id="profileEmail">—</strong>
-          <div class="profile-tags" id="profileTags"></div>
+        <div class="profile-row">
+          <div class="profile-avatar" id="profileAvatar" aria-hidden="true">🙂</div>
+          <div class="profile-info">
+            <strong id="profileEmail">—</strong>
+            <div class="profile-tags" id="profileTags"></div>
+          </div>
+          <button id="profileEditBtn" type="button" class="icon-btn" aria-label="Edit profile preferences" title="Edit profile" aria-expanded="false">✏️</button>
         </div>
+        <form id="profileForm" class="profile-form" hidden novalidate>
+          <fieldset class="field compact">
+            <legend>Diet</legend>
+            <div class="pill-group" id="pfDietGroup">
+              <label class="pill-radio"><input type="radio" name="pf-diet" value="veg"><span>🥗 Veg</span></label>
+              <label class="pill-radio"><input type="radio" name="pf-diet" value="nonveg"><span>🍗 Non-veg</span></label>
+              <label class="pill-radio"><input type="radio" name="pf-diet" value="jain"><span>🙏 Jain</span></label>
+              <label class="pill-radio"><input type="radio" name="pf-diet" value="eggetarian"><span>🥚 Eggetarian</span></label>
+            </div>
+          </fieldset>
+          <label class="field compact">
+            <span>Allergens</span>
+            <input id="pfAllergens" placeholder="e.g. peanut, dairy" autocomplete="off">
+          </label>
+          <div class="chip-row" id="pfAllergenChips" aria-label="Profile allergens">
+            <button type="button" class="chip-toggle" data-pf-allergen="peanut" aria-pressed="false">Peanut</button>
+            <button type="button" class="chip-toggle" data-pf-allergen="dairy" aria-pressed="false">Dairy</button>
+            <button type="button" class="chip-toggle" data-pf-allergen="gluten" aria-pressed="false">Gluten</button>
+            <button type="button" class="chip-toggle" data-pf-allergen="soy" aria-pressed="false">Soy</button>
+            <button type="button" class="chip-toggle" data-pf-allergen="tree_nut" aria-pressed="false">Tree nut</button>
+            <button type="button" class="chip-toggle" data-pf-allergen="egg" aria-pressed="false">Egg</button>
+            <button type="button" class="chip-toggle" data-pf-allergen="shellfish" aria-pressed="false">Shellfish</button>
+          </div>
+          <label class="field compact">
+            <span>Budget per order (₹)</span>
+            <input id="pfBudget" type="number" min="1" max="100000" step="50" inputmode="numeric">
+          </label>
+          <p id="pfError" class="form-error" role="alert"></p>
+          <div class="profile-form-actions">
+            <button id="profileSaveBtn" type="submit" class="btn primary small">Save changes</button>
+            <button id="profileCancelBtn" type="button" class="btn ghost small">Cancel</button>
+          </div>
+          <p class="muted tiny">City is set with “Use my location”; your delivery address stays fixed.</p>
+        </form>
       </section>
       <section class="card location-card" aria-label="Location">
         <button id="useLocation" type="button" class="btn ghost small wide">📍 Use my location</button>
         <p class="muted tiny">Matching you to the nearest served city (within 40 km). Changing city clears your cart.</p>
+      </section>
+
+      <section class="card favorites-card" aria-label="Favourite dishes">
+        <div class="card-head">
+          <h3>❤️ Favourites</h3>
+          <span id="favCount" class="badge" hidden>0</span>
+        </div>
+        <div id="favorites" class="favorites-body"></div>
       </section>
 
       <section class="card cart-card" aria-label="Cart">
@@ -230,6 +261,13 @@
         <div id="groupPanel" class="group-panel" hidden></div>
       </section>
 
+      <section class="card insights-card" aria-label="Spending insights">
+        <div class="card-head">
+          <h3>📊 Your spending</h3>
+        </div>
+        <div id="insights" class="insights-body"></div>
+      </section>
+
       <section class="card orders-card" aria-label="Orders">
         <div class="card-head">
           <h3>📦 Orders</h3>
@@ -240,31 +278,5 @@
     </aside>
   </section>
 </main>
-
-<div id="payModal" class="pay-modal" hidden>
-  <div class="pay-backdrop" data-pay-close></div>
-  <section class="pay-dialog card" role="dialog" aria-modal="true" aria-labelledby="payTitle">
-    <header class="pay-head">
-      <h3 id="payTitle">Pay for your order (demo)</h3>
-      <button id="payClose" class="icon-btn" type="button" aria-label="Close payment panel">✕</button>
-    </header>
-    <div class="pay-demo-banner" role="note">DEMO: do not send money</div>
-    <div class="pay-body">
-      <div class="pay-summary">
-        <span id="payOrder" class="muted tiny"></span>
-        <strong id="payAmount" class="pay-amount">₹0</strong>
-        <span id="payStatus" class="pay-status">Payment pending (demo)</span>
-      </div>
-      <div class="pay-qr-wrap">
-        <img id="payQr" class="pay-qr" alt="Demo UPI QR code — do not pay" width="188" height="188">
-      </div>
-      <p class="pay-upi-line">Placeholder UPI ID: <strong id="payUpiId">—</strong></p>
-      <a id="payUpiLink" class="btn primary wide pay-upi-btn" href="#" rel="noopener">Open UPI app (demo only)</a>
-      <button id="paySimulate" class="btn ghost wide" type="button">Simulate payment</button>
-      <p id="payError" class="form-error" role="alert"></p>
-      <p class="muted tiny center">This is a classroom demo; no real payment is collected. We never ask for your UPI PIN, card or bank details.</p>
-    </div>
-  </section>
-</div>
 </body>
 </html>

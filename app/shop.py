@@ -4,12 +4,13 @@ import json
 import secrets
 import time
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from app import db
 from app.images import dish_image
-from app.rules import (HIGH_VALUE_LIMIT, IST, MEAL_KEYWORDS, MEAL_LABELS, ShopError,
-                       diet_allows, distance_km, eta_minutes, is_open, meal_for_hour)
+from app.rules import (DIETS, HIGH_VALUE_LIMIT, IST, MEAL_KEYWORDS, MEAL_LABELS, ShopError,
+                       diet_allows, distance_km, eta_minutes, is_open, meal_for_hour,
+                       normalise_allergens)
 
 CONFIRM_TTL = 300
 SERVED_RADIUS_KM = 40
@@ -190,6 +191,186 @@ def quick_filter(user_id: int, keys: list[str]) -> dict:
             "dishes": picks}
 
 
+# ---------- favourites (feature 8) ----------
+def list_favorites(user_id: int) -> dict:
+    """Saved dishes, each re-checked against the current profile so unsafe ones are flagged."""
+    user = _user(user_id)
+    rows = db.all_rows(
+        "SELECT f.created_at, d.*, r.name restaurant, r.city, r.cuisine, r.lat, r.lng, "
+        "r.open_hours, r.is_open, r.rating restaurant_rating FROM favorites f "
+        "JOIN dishes d ON d.id=f.dish_id JOIN restaurants r ON r.id=d.restaurant_id "
+        "WHERE f.user_id=? ORDER BY f.created_at DESC, d.name", user_id)
+    items = []
+    for dish in rows:
+        reason = _blocked(user, dish)
+        item = {"dish_id": dish["id"], "name": dish["name"], "price": dish["price"],
+                "veg_type": dish["veg_type"], "restaurant": dish["restaurant"],
+                "rating": dish["rating"], "spice_level": dish["spice_level"],
+                "image": dish_image(dish["name"], dish["veg_type"]),
+                "available": reason is None}
+        if reason is None:
+            item["eta_minutes"] = _view(user, dish)["eta_minutes"]
+        else:
+            item["reason"] = reason
+        items.append(item)
+    return {"favorites": items, "count": len(items),
+            "unavailable": sum(1 for item in items if not item["available"])}
+
+
+def set_favorite(user_id: int, dish_id: str, favorite: bool = True) -> dict:
+    """Save or remove a dish. Saving requires the dish to be safe for the user right now."""
+    dish_id = str(dish_id)
+    if not isinstance(favorite, bool):
+        raise ShopError("favorite must be true or false")
+    if favorite:
+        dish = db.one(DISH_SQL + " WHERE d.id=?", dish_id)
+        if dish is None:
+            raise ShopError("dish not found")
+        reason = _blocked(_user(user_id), dish)
+        if reason:
+            raise ShopError(f"cannot save {dish['name']}: {reason}")
+        with db.lock:
+            if db.one("SELECT 1 FROM favorites WHERE user_id=? AND dish_id=?", user_id, dish_id) is None:
+                db.run("INSERT INTO favorites(user_id,dish_id,created_at) VALUES(?,?,?)",
+                       user_id, dish_id, time.time())
+    else:
+        with db.lock:
+            db.run("DELETE FROM favorites WHERE user_id=? AND dish_id=?", user_id, dish_id)
+    return list_favorites(user_id)
+
+
+# ---------- order ratings (feature 9) ----------
+def rate_order(user_id: int, order_id: int, stars, note: str = "") -> dict:
+    """Rate one of the user's own delivered orders (1-5 stars, optional short note)."""
+    order = track_order(user_id, order_id)
+    if order["status"] != "DELIVERED":
+        raise ShopError("you can rate an order once it is delivered")
+    if isinstance(stars, bool):
+        raise ShopError("stars must be a whole number from 1 to 5")
+    try:
+        value = float(stars)
+    except (TypeError, ValueError):
+        raise ShopError("stars must be a whole number from 1 to 5") from None
+    if not value.is_integer() or not 1 <= value <= 5:
+        raise ShopError("stars must be a whole number from 1 to 5")
+    stars = int(value)
+    if note is None:
+        note = ""
+    if not isinstance(note, str):
+        raise ShopError("note must be text")
+    note = " ".join(note.split())[:140]
+    now = time.time()
+    with db.lock:
+        existing = db.one("SELECT 1 FROM order_ratings WHERE order_id=? AND user_id=?", order_id, user_id)
+        if existing:
+            db.run("UPDATE order_ratings SET stars=?, note=?, created_at=? WHERE order_id=? AND user_id=?",
+                   stars, note, now, order_id, user_id)
+        else:
+            db.run("INSERT INTO order_ratings(order_id,user_id,stars,note,created_at) VALUES(?,?,?,?,?)",
+                   order_id, user_id, stars, note, now)
+    return {"order_id": order["order_id"], "stars": stars, "note": note}
+
+
+# ---------- spending insights (feature 10) ----------
+def insights(user_id: int) -> dict:
+    """Spending summary computed only from the user's own non-cancelled orders."""
+    rows = db.all_rows("SELECT id, restaurant_id, items, total, created_at FROM orders "
+                       "WHERE user_id=? AND cancelled=0 ORDER BY id", user_id)
+    names = {r["id"]: r["name"] for r in db.all_rows("SELECT id, name FROM restaurants")}
+    now = datetime.now(IST)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
+    recent_start = (now - timedelta(days=30)).timestamp()
+    total = sum(r["total"] for r in rows)
+    month = [r for r in rows if r["created_at"] >= month_start]
+    recent = [r for r in rows if r["created_at"] >= recent_start]
+    dish_qty: dict[str, int] = {}
+    dish_spend: dict[str, int] = {}
+    by_restaurant: dict[str, dict] = {}
+    for row in rows:
+        rid = row["restaurant_id"]
+        entry = by_restaurant.setdefault(rid, {"restaurant_id": rid, "name": names.get(rid, rid),
+                                               "orders": 0, "spent": 0})
+        entry["orders"] += 1
+        entry["spent"] += row["total"]
+        for item in json.loads(row["items"]):
+            name = str(item.get("name", item.get("dish_id", "Dish")))
+            quantity = int(item.get("quantity", 0))
+            dish_qty[name] = dish_qty.get(name, 0) + quantity
+            dish_spend[name] = dish_spend.get(name, 0) + int(item.get("price", 0)) * quantity
+    top_dish = None
+    if dish_qty:
+        name = max(dish_qty, key=lambda n: (dish_qty[n], dish_spend[n], n))
+        top_dish = {"name": name, "quantity": dish_qty[name], "spent": dish_spend[name]}
+    top_restaurant = None
+    if by_restaurant:
+        top_restaurant = max(by_restaurant.values(),
+                             key=lambda r: (r["spent"], r["orders"], r["name"]))
+    return {
+        "orders": len(rows), "total_spent": total,
+        "average_order": round(total / len(rows)) if rows else 0,
+        "this_month": {"month": now.strftime("%B %Y"), "orders": len(month),
+                       "spent": sum(r["total"] for r in month)},
+        "last_30_days": {"orders": len(recent), "spent": sum(r["total"] for r in recent)},
+        "top_dish": top_dish, "top_restaurant": top_restaurant,
+    }
+
+
+# ---------- editable profile preferences (feature 11) ----------
+PROFILE_FIELDS = {"diet", "allergens", "budget"}
+
+
+def update_profile(user_id: int, updates: dict) -> dict:
+    """Edit diet, allergens and per-order budget only. City changes go through set_location
+    (browser geolocation) and the address cannot be changed here. Stricter preferences
+    remove cart lines that are no longer safe and invalidate pending previews."""
+    if not isinstance(updates, dict) or not updates:
+        raise ShopError("nothing to update")
+    unknown = sorted(set(updates) - PROFILE_FIELDS)
+    if unknown:
+        raise ShopError("only diet, allergens and budget can be edited here")
+    row = _user(user_id)
+    if row is None:
+        raise ShopError("user not found")
+    user = dict(row)
+    diet, allergens, budget = user["diet"], json.loads(user["allergens"] or "[]"), user["budget"]
+    if "diet" in updates:
+        if updates["diet"] not in DIETS:
+            raise ShopError(f"diet must be one of {sorted(DIETS)}")
+        diet = updates["diet"]
+    if "allergens" in updates:
+        value = updates["allergens"]
+        if isinstance(value, str):
+            value = value.split(",")
+        if not isinstance(value, list):
+            raise ShopError("allergens must be a list")
+        allergens = normalise_allergens(value)
+    if "budget" in updates:
+        raw = updates["budget"]
+        if isinstance(raw, bool):
+            raise ShopError("budget must be between 1 and 100000")
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            raise ShopError("budget must be between 1 and 100000") from None
+        if not value.is_integer() or not 0 < value <= 100000:
+            raise ShopError("budget must be between 1 and 100000")
+        budget = int(value)
+    updated = {**user, "diet": diet, "allergens": json.dumps(allergens), "budget": budget}
+    removed = []
+    with db.lock:
+        db.run("UPDATE users SET diet=?, allergens=?, budget=? WHERE id=?",
+               diet, json.dumps(allergens), budget, user_id)
+        db.run("DELETE FROM confirmations WHERE user_id=?", user_id)
+        for item in view_cart(user_id)["items"]:
+            dish = db.one(DISH_SQL + " WHERE d.id=?", item["dish_id"])
+            if dish is not None and _blocked(updated, dish):
+                db.run("DELETE FROM cart WHERE user_id=? AND dish_id=?", user_id, item["dish_id"])
+                removed.append(item["name"])
+    return {"user_id": user_id, "email": user["email"], "diet": diet, "allergens": allergens,
+            "budget": budget, "city": user["city"], "address": user["address"],
+            "removed_from_cart": removed}
+
+
 # ---------- group orders ----------
 GROUP_ITEM_SQL = """SELECT gi.user_id member_id, gi.quantity group_quantity, u.email added_by,
   d.*, r.name restaurant, r.city, r.cuisine, r.lat, r.lng, r.open_hours, r.is_open,
@@ -268,6 +449,11 @@ def _group_summary(group_id: str, viewer_id: int | None = None) -> dict:
                    "added_by": i["added_by"], "line_total": i["price"] * i["group_quantity"]}
                   for i in items],
         "total": sum(i["price"] * i["group_quantity"] for i in items),
+        "shares": [{"user_id": m["user_id"], "email": m["email"],
+                    "items": sum(i["group_quantity"] for i in items if i["member_id"] == m["user_id"]),
+                    "subtotal": sum(i["price"] * i["group_quantity"] for i in items
+                                    if i["member_id"] == m["user_id"])}
+                   for m in members],
         "issues": _group_issues(group_id) if group["status"] == "OPEN" else [],
         "order_id": group["order_id"],
     }
