@@ -139,7 +139,7 @@ h1, h2, h3 { margin: 0; letter-spacing: -.02em; }
 
 /* ---------- Toasts ---------- */
 .toasts {
-  position: fixed; right: 18px; bottom: 92px; z-index: 100;
+  position: fixed; right: 18px; bottom: 18px; z-index: 100;
   display: flex; flex-direction: column; gap: 8px;
   max-width: min(360px, calc(100vw - 36px));
 }
@@ -380,21 +380,22 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
   text-align: center;
 }
 
-/* ---------- App workspace: full-width chat, bottom app tabs and slide-up sheets ---------- */
+/* ---------- App workspace ---------- */
 .workspace {
-  max-width: 900px;
+  max-width: 1280px;
   margin: 0 auto;
-  padding: 14px 20px 108px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  padding: 20px 24px 44px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 372px;
+  gap: 20px;
+  align-items: start;
 }
 
 .chat-card {
-  position: static;
-  height: calc(100vh - 174px);
-  height: calc(100dvh - 174px);
-  min-height: 440px;
+  position: sticky;
+  top: 76px;
+  height: calc(100vh - 92px);
+  min-height: 560px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -540,7 +541,9 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .typing-bubble span:nth-child(2) { animation-delay: .15s; }
 .typing-bubble span:nth-child(3) { animation-delay: .3s; }
 
-/* Quick filters and suggestions (inside the "Picks" slide-up sheet, separate from the chat) */
+/* Quick filters (inside the sidebar "Quick filters & picks" menu, separate from the chat) */
+.discover-body { display: flex; flex-direction: column; gap: 10px; }
+.discover-body .filter-bar { flex-direction: column; align-items: flex-start; gap: 8px; }
 .filter-bar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
   padding: 0;
@@ -608,7 +611,7 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .food-grid .food-card { width: auto; }
 .surprise-chip { align-self: center; }
 
-/* Suggestions (inside the "Picks" slide-up sheet) */
+/* Suggestions (inside the sidebar "Quick filters & picks" menu) */
 .suggestions-head {
   display: flex; align-items: center; justify-content: space-between;
   padding: 0;
@@ -622,8 +625,8 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
-.suggestions .food-card { width: 172px; flex: 0 0 auto; }
-.suggestions:empty { display: none; }
+.discover-body .food-card { width: 172px; flex: 0 0 auto; }
+.discover-body .suggestions:empty { display: none; }
 .suggestions::-webkit-scrollbar { display: none; }
 .suggestions.is-disabled { opacity: .5; pointer-events: none; }
 .suggestion {
@@ -691,120 +694,65 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .switch input:checked + .switch-track::after { transform: translateX(14px); }
 .switch input:focus-visible + .switch-track { outline: 2.5px solid var(--brand); outline-offset: 2px; }
 
-/* ---------- Bottom app tab bar (fixed under the chat, like a mobile app) ---------- */
-.app-tabs {
-  position: fixed;
-  left: 50%;
-  bottom: 12px;
-  transform: translateX(-50%);
-  z-index: 70;
-  width: min(880px, calc(100% - 24px));
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 2px;
-  padding: 6px;
-  border-radius: 22px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  box-shadow: 0 12px 32px rgba(30, 18, 10, .18);
-}
-.app-tab {
-  position: relative;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 2px;
-  min-width: 0;
-  padding: 7px 2px 8px;
-  border: 0;
-  border-radius: 16px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  cursor: pointer;
-  transition: background .15s, color .15s, transform .1s;
-}
-.app-tab:hover { background: var(--surface-2); color: var(--text); }
-.app-tab:active { transform: scale(.97); }
-.app-tab[aria-expanded="true"] { background: var(--brand-soft); color: var(--brand-2); }
-.app-tab:focus-visible { outline: 2.5px solid var(--brand); outline-offset: -2px; }
-.app-tab-icon { font-size: 18px; line-height: 1; }
-.app-tab-label { font-size: 11px; font-weight: 700; letter-spacing: .01em; white-space: nowrap; }
-.tab-badge {
-  position: absolute;
-  top: 3px;
-  left: calc(50% + 8px);
-  max-width: 46px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--brand);
-  color: #fff;
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 1.45;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+/* ---------- Sidebar: app-style profile header + collapsible menu ---------- */
+.sidebar { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 
-/* ---------- Slide-up sheet panels ---------- */
-.sheet-backdrop {
-  position: fixed; inset: 0; z-index: 80;
-  background: rgba(18, 11, 7, .5);
-  animation: fadeIn .16s ease both;
-}
-.sheet-panel {
-  position: fixed;
-  left: 50%;
-  bottom: 0;
-  transform: translateX(-50%);
-  z-index: 90;
-  width: min(720px, 100%);
-  max-height: min(84vh, 760px);
-  max-height: min(84dvh, 760px);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border-radius: 24px 24px 0 0;
-  border: 1px solid var(--border);
-  border-bottom: 0;
-  background: var(--surface);
-  box-shadow: 0 -18px 46px rgba(20, 12, 6, .26);
-  animation: sheetUp .22s ease both;
-}
-.sheet-head {
-  display: flex; align-items: center; gap: 10px;
-  flex-shrink: 0;
-  padding: 12px 14px;
+.profile-card { padding: 0; overflow: hidden; }
+.profile-eyebrow {
+  padding: 9px 17px;
+  background: linear-gradient(135deg, var(--brand-soft), var(--surface));
   border-bottom: 1px solid var(--border);
-  background: linear-gradient(180deg, var(--surface-2), transparent);
+  font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--brand-2);
 }
-.sheet-icon {
-  width: 36px; height: 36px; flex-shrink: 0;
-  border-radius: 12px;
-  background: var(--brand-soft);
-  display: inline-flex; align-items: center; justify-content: center;
-  font-size: 18px;
-}
-.sheet-title { flex: 1; min-width: 0; font-size: 16px; }
-.sheet-close { width: 36px; height: 36px; flex-shrink: 0; }
-.sheet-body {
-  padding: 14px 16px 24px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  display: flex; flex-direction: column; gap: 12px;
-}
-.sheet-body > p:first-child { margin-top: 0; }
-
-/* Account sheet blocks */
-.account-block { padding: 4px 0 14px; }
-.account-block + .account-block { border-top: 1px solid var(--border); padding-top: 14px; }
-.account-heading { font-size: 13px; margin: 0 0 10px; letter-spacing: .01em; }
-.profile-row { display: flex; align-items: center; gap: 12px; }
-.profile-row .icon-btn { width: 34px; height: 34px; flex-shrink: 0; font-size: 14px; }
-.profile-form { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.profile-row { display: flex; align-items: center; gap: 12px; padding: 14px 17px; }
+.profile-card .icon-btn { width: 34px; height: 34px; flex-shrink: 0; font-size: 14px; }
+.profile-form { margin: 0 17px 15px; padding-top: 12px; border-top: 1px solid var(--border); }
 .profile-form .field { margin-bottom: 10px; }
 .profile-form .chip-row { margin: -4px 0 10px; }
 .profile-form-actions { display: flex; gap: 8px; margin-bottom: 8px; }
 .profile-form-actions .btn { flex: 1; }
+
+/* Collapsible menu list: one section opens at a time, like a mobile app. */
+.side-menu-list {
+  padding: 6px;
+  display: flex; flex-direction: column; gap: 2px;
+  overflow: hidden;
+}
+.side-menu { border-radius: 13px; }
+.side-menu[open] { background: var(--bg-soft); box-shadow: var(--shadow-sm); }
+.side-menu-head {
+  list-style: none;
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 10px;
+  border-radius: 12px;
+  cursor: pointer;
+  font-size: 13.5px; font-weight: 600;
+  user-select: none;
+  transition: background .15s;
+}
+.side-menu-head::-webkit-details-marker { display: none; }
+.side-menu-head:hover { background: var(--surface-2); }
+.side-menu-head:focus-visible { outline: 2.5px solid var(--brand); outline-offset: -2px; }
+.side-icon {
+  width: 30px; height: 30px; flex-shrink: 0;
+  border-radius: 10px;
+  background: var(--surface-2);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 15px;
+}
+.side-menu[open] .side-icon { background: var(--brand-soft); }
+.side-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-menu-head .badge { flex-shrink: 0; }
+.side-chevron {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 13px;
+  transition: transform .18s ease;
+}
+.side-menu[open] .side-chevron { transform: rotate(180deg); }
+.side-menu-body { padding: 2px 12px 13px; }
+.side-menu-body > p:first-child { margin-top: 0; }
 
 .fav-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; }
 .fav-item + .fav-item { border-top: 1px dashed var(--border); }
@@ -1066,19 +1014,12 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
   0%, 100% { box-shadow: 0 0 0 0 rgba(255, 107, 44, .35); }
   50% { box-shadow: 0 0 0 6px rgba(255, 107, 44, 0); }
 }
-@keyframes fadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-@keyframes sheetUp {
-  from { opacity: .6; transform: translate(-50%, 26px); }
-  to { opacity: 1; transform: translate(-50%, 0); }
-}
 
 /* ---------- Responsive ---------- */
 @media (max-width: 1000px) {
   .auth-shell { grid-template-columns: 1fr; max-width: 720px; min-height: 0; padding-top: 20px; gap: 20px; }
-  .workspace { max-width: 760px; }
+  .workspace { grid-template-columns: 1fr; max-width: 760px; }
+  .chat-card { position: static; height: min(72vh, 640px); min-height: 480px; }
 }
 
 @media (max-width: 620px) {
@@ -1094,28 +1035,21 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
   .hero-points { margin-top: 20px; gap: 12px; }
   .hp-icon { width: 34px; height: 34px; font-size: 16px; border-radius: 10px; }
   .auth-card { padding: 20px 16px; border-radius: 20px; }
-  .workspace { padding: 10px 10px 100px; gap: 10px; }
-  .chat-card { height: calc(100vh - 158px); height: calc(100dvh - 158px); min-height: 380px; border-radius: 18px; }
+  .workspace { padding: 12px 10px 30px; gap: 14px; }
+  .chat-card { height: 72vh; min-height: 430px; border-radius: 18px; }
   .chat-head { padding: 12px 13px; }
   .chat { padding: 14px; gap: 11px; }
   .msg { max-width: 94%; }
+  .side-menu-head { padding: 10px 8px; }
   .composer { margin: 0 10px; }
   .composer-foot { padding: 8px 12px 11px; }
   .composer-foot > .tiny { display: none; }
-  .app-tabs { bottom: 8px; width: calc(100% - 16px); padding: 5px; border-radius: 20px; }
-  .app-tab { padding: 6px 1px 7px; border-radius: 14px; }
-  .app-tab-icon { font-size: 17px; }
-  .app-tab-label { font-size: 10px; }
-  .tab-badge { font-size: 8px; padding: 1px 4px; left: calc(50% + 6px); }
-  .sheet-panel { width: 100%; max-height: 86vh; max-height: 86dvh; border-radius: 22px 22px 0 0; }
-  .sheet-body { padding: 12px 13px 22px; }
-  .toasts { right: 12px; bottom: 86px; }
+  .toasts { right: 12px; bottom: 12px; }
 }
 
 @media (max-width: 400px) {
   .field-row { grid-template-columns: 1fr; gap: 0; }
   .send-btn { padding: 10px 13px; }
-  .app-tab-label { font-size: 9.5px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

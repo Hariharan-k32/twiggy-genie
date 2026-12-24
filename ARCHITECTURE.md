@@ -65,8 +65,8 @@
 - **Favourites (feature 8):** a `favorites(user_id, dish_id)` table. Adding re-checks the dish
   through `_blocked` (only currently safe dishes can be saved); listing re-checks each saved dish
   against the current profile and reports `available` plus a reason, so stricter profile edits
-  flag favourites instead of silently breaking them. Owner-scoped; adding from the Saved sheet
-  goes through the normal cart guard.
+  flag favourites instead of silently breaking them. Owner-scoped; adding from the Favourites
+  sidebar menu goes through the normal cart guard.
 - **Order ratings (feature 9):** `order_ratings(order_id, user_id, stars, note, created_at)`.
   `POST /api/orders/{id}/rating` uses `track_order` for ownership, requires `DELIVERED` (so
   cancelled or in-progress orders are rejected), validates whole stars 1–5 and collapses/limits
@@ -75,7 +75,7 @@
   `track_order` MCP output is unchanged.
 - **Spending insights (feature 10):** `GET /api/insights` aggregates only the user's own
   non-cancelled orders: IST this-month and last-30-day totals, all-time total/count/average, top
-  dish by quantity and top restaurant by spend. No LLM call; the Account sheet refreshes after
+  dish by quantity and top restaurant by spend. No LLM call; the sidebar refreshes after
   order and cancel events.
 - **Editable profile (feature 11):** `POST /api/profile` accepts only `diet`, `allergens` and
   `budget` (same rules as signup); `city`, `address`, coordinates and email are rejected by an
@@ -98,13 +98,16 @@
   response as known ones. A successful reset re-hashes the new password and deletes all of the
   user's tokens so every old session is signed out. No recovery question or PIN is set up in
   advance.
-- **Chat layout and bottom app tabs:** the chat card contains only the header, scrollable
-  messages, composer and footer, and spans the full content column above a fixed, app-style
-  bottom nav bar (Picks, Cart, Orders, Saved, Group, Account) with count badges. Tapping a button
-  opens a slide-up sheet over a backdrop; only one sheet is open at a time, and backdrop click,
-  the close button or Escape dismisses it. Quick filters and suggested food cards live in the
-  Picks sheet and add their results to the chat; profile editing, spending and location live in
-  the Account sheet; the group deep link `/g/<id>` opens the Group sheet directly.
+- **Chat layout and app-style sidebar menu:** the chat card contains only the header,
+  scrollable messages, composer and footer, so it fills the viewport height without being
+  squeezed. To its right is an app-style account/profile header plus a card of collapsible
+  `<details>` menu rows (cart, orders, favourites, group order, quick filters & picks, spending,
+  location). Clicking a row opens it like a mobile app menu and closes the others; quick filters
+  and suggested food cards live inside their own row and add their results to the chat. The
+  group deep link `/g/<id>` opens the Group order row directly.
+- **Fresh app assets:** `/`, `/app.js`, `/style.css` and `/g/<id>` are served with
+  `Cache-Control: no-store`, and the HTML links carry a version query, so a deploy can never
+  pair a stale cached script with new markup (which previously broke buttons and reset).
 - **Remote evals:** `evals/run.py` can run the same 40 intents over the public HTTP API
   (`EVAL_BASE_URL`) without local app keys or DB; in that mode the high-value second confirmation
   is judged from the server-side cart total. README records the real run results.
@@ -123,7 +126,8 @@
 - Password-only accounts have no email verification or logout-everywhere button; passwords are
   stored as salted scrypt hashes and tokens are stored hashed. Password reset emails a 6-digit
   code only when an email provider is configured; otherwise it relies on the delivery address
-  saved at signup (accounts with no saved address cannot use that fallback). `RESET_CODE_KEY`
+  saved at signup (the signup UI now requires it, at least 3 characters; older accounts with no
+  saved address cannot use that fallback). `RESET_CODE_KEY`
   should be set in production so unused code hashes survive restarts (the built-in ephemeral
   key only invalidates them).
 - Favourites are stored as dish ids only; they never place orders or reserve stock. Bill split

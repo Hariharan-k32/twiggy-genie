@@ -7,8 +7,8 @@
 <meta name="theme-color" content="#ff6b2c">
 <title>Twiggy Genie · AI food concierge</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css">
-<script src="/app.js" defer></script>
+<link rel="stylesheet" href="/style.css?v=3">
+<script src="/app.js?v=3" defer></script>
 </head>
 <body>
 <div id="toasts" class="toasts" aria-live="polite" aria-atomic="true"></div>
@@ -107,7 +107,7 @@
         </div>
         <label class="field">
           <span>Delivery address</span>
-          <input id="address" placeholder="Flat, street, area" autocomplete="street-address">
+          <input id="address" placeholder="Flat, street, area (used to verify password resets)" autocomplete="street-address">
         </label>
       </div>
 
@@ -129,7 +129,7 @@
         <div id="forgotOtpFields" hidden>
           <label class="field">
             <span>6-digit reset code</span>
-            <input id="fpCode" type="text" inputmode="numeric" maxlength="6" placeholder="••••••" autocomplete="one-time-code">
+            <input id="fpCode" type="text" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code">
           </label>
           <div class="forgot-resend-row">
             <span id="forgotResendHint" class="muted tiny"></span>
@@ -157,12 +157,12 @@
         <button id="forgotBack" type="button" class="link-btn">← Back to log in</button>
       </div>
     </form>
-    <p class="auth-note">🔒 Your password is stored only as a salted hash. Forgot password verifies it's you with a 6-digit code sent to your email, or your saved delivery address when email delivery isn't configured. Ordering is confirmed in chat — Genie never places an order without your yes.</p>
+    <p class="auth-note">🔒 Your password is stored only as a salted hash. Forgot password verifies it's you with a delivery address saved on your account (or a 6-digit code sent to your email when email delivery is configured). Ordering is confirmed in chat — Genie never places an order without your yes.</p>
   </section>
 </main>
 
 <main id="app" hidden>
-  <section class="workspace" aria-label="Twiggy Genie app">
+  <section class="workspace">
     <section class="card chat-card" aria-label="Chat with Genie">
       <header class="chat-head">
         <div class="genie-avatar" aria-hidden="true">🧞</div>
@@ -190,140 +190,9 @@
       </div>
     </section>
 
-    <nav class="app-tabs" aria-label="App navigation" role="tablist">
-      <button class="app-tab" type="button" id="tabPicks" data-panel="picks" role="tab" aria-controls="panelPicks" aria-selected="false" aria-expanded="false">
-        <span class="app-tab-icon" aria-hidden="true">⚡</span>
-        <span class="app-tab-label">Picks</span>
-      </button>
-      <button class="app-tab" type="button" id="tabCart" data-panel="cart" role="tab" aria-controls="panelCart" aria-selected="false" aria-expanded="false">
-        <span class="app-tab-icon" aria-hidden="true">🛒</span>
-        <span class="app-tab-label">Cart</span>
-        <span id="cartCount" class="tab-badge" hidden></span>
-      </button>
-      <button class="app-tab" type="button" id="tabOrders" data-panel="orders" role="tab" aria-controls="panelOrders" aria-selected="false" aria-expanded="false">
-        <span class="app-tab-icon" aria-hidden="true">📦</span>
-        <span class="app-tab-label">Orders</span>
-        <span id="ordersCount" class="tab-badge" hidden></span>
-      </button>
-      <button class="app-tab" type="button" id="tabFavorites" data-panel="favorites" role="tab" aria-controls="panelFavorites" aria-selected="false" aria-expanded="false">
-        <span class="app-tab-icon" aria-hidden="true">❤️</span>
-        <span class="app-tab-label">Saved</span>
-        <span id="favCount" class="tab-badge" hidden></span>
-      </button>
-      <button class="app-tab" type="button" id="tabGroup" data-panel="group" role="tab" aria-controls="panelGroup" aria-selected="false" aria-expanded="false">
-        <span class="app-tab-icon" aria-hidden="true">👥</span>
-        <span class="app-tab-label">Group</span>
-        <span id="groupBadge" class="tab-badge" hidden></span>
-      </button>
-      <button class="app-tab" type="button" id="tabAccount" data-panel="account" role="tab" aria-controls="panelAccount" aria-selected="false" aria-expanded="false">
-        <span class="app-tab-icon" aria-hidden="true">👤</span>
-        <span class="app-tab-label">Account</span>
-      </button>
-    </nav>
-  </section>
-
-  <div id="sheetBackdrop" class="sheet-backdrop" hidden></div>
-
-  <section id="panelPicks" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheetTitlePicks" hidden>
-    <header class="sheet-head">
-      <span class="sheet-icon" aria-hidden="true">⚡</span>
-      <h2 id="sheetTitlePicks" class="sheet-title">Quick filters &amp; picks</h2>
-      <button type="button" class="icon-btn sheet-close" data-close-panel aria-label="Close quick filters and picks">✕</button>
-    </header>
-    <div class="sheet-body">
-      <div class="filter-bar" aria-label="Quick filters">
-        <span class="filter-title">Quick filters</span>
-        <div class="filter-chips" id="filterChips">
-          <button type="button" class="filter-chip" data-filter="budget" aria-pressed="false">💸 Under ₹200</button>
-          <button type="button" class="filter-chip" data-filter="fast" aria-pressed="false">⏱️ Under 30 min</button>
-          <button type="button" class="filter-chip" data-filter="rated" aria-pressed="false">⭐ Rating 4+</button>
-          <button type="button" class="filter-chip" data-filter="spicy" aria-pressed="false">🌶️ Spicy</button>
-        </div>
-      </div>
-      <div class="suggestions-head">
-        <span id="mealLabel" class="meal-label">✨ Suggested for you</span>
-      </div>
-      <div class="suggestions" id="suggestions" aria-label="Quick prompts">
-        <button type="button" class="suggestion" data-prompt="Spicy veg dosa under ₹300">🌶️ Spicy veg dosa under ₹300</button>
-        <button type="button" class="suggestion" data-prompt="Best rated biryani under ₹400">🍛 Best biryani under ₹400</button>
-        <button type="button" class="suggestion" data-prompt="What is in my cart?">🛒 What's in my cart?</button>
-      </div>
-    </div>
-  </section>
-
-  <section id="panelCart" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheetTitleCart" hidden>
-    <header class="sheet-head">
-      <span class="sheet-icon" aria-hidden="true">🛒</span>
-      <h2 id="sheetTitleCart" class="sheet-title">Your cart</h2>
-      <button type="button" class="icon-btn sheet-close" data-close-panel aria-label="Close cart">✕</button>
-    </header>
-    <div class="sheet-body">
-      <p id="cartRestaurant" class="cart-restaurant" hidden></p>
-      <div id="cart" class="cart-body"></div>
-      <button id="reorderBtn" type="button" class="btn ghost small wide reorder-btn">🔁 My usual — reorder my last meal</button>
-      <div id="cartFooter" class="cart-footer" hidden>
-        <div class="total-row"><span>Total</span><strong id="cartTotal">₹0</strong></div>
-        <button id="reviewBtn" type="button" class="btn primary wide">Review &amp; order in chat</button>
-        <p class="muted tiny center">Genie will show a preview. Reply “yes” to place the order.</p>
-      </div>
-    </div>
-  </section>
-
-  <section id="panelOrders" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheetTitleOrders" hidden>
-    <header class="sheet-head">
-      <span class="sheet-icon" aria-hidden="true">📦</span>
-      <h2 id="sheetTitleOrders" class="sheet-title">Your orders</h2>
-      <button type="button" class="icon-btn sheet-close" data-close-panel aria-label="Close orders">✕</button>
-    </header>
-    <div class="sheet-body">
-      <div id="orders" class="orders-body"></div>
-    </div>
-  </section>
-
-  <section id="panelFavorites" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheetTitleFavorites" hidden>
-    <header class="sheet-head">
-      <span class="sheet-icon" aria-hidden="true">❤️</span>
-      <h2 id="sheetTitleFavorites" class="sheet-title">Favourites</h2>
-      <button type="button" class="icon-btn sheet-close" data-close-panel aria-label="Close favourites">✕</button>
-    </header>
-    <div class="sheet-body">
-      <div id="favorites" class="favorites-body"></div>
-    </div>
-  </section>
-
-  <section id="panelGroup" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheetTitleGroup" hidden>
-    <header class="sheet-head">
-      <span class="sheet-icon" aria-hidden="true">👥</span>
-      <h2 id="sheetTitleGroup" class="sheet-title">Group order</h2>
-      <button type="button" class="icon-btn sheet-close" data-close-panel aria-label="Close group order">✕</button>
-    </header>
-    <div class="sheet-body">
-      <div id="groupIdle" class="group-idle">
-        <p class="muted tiny">Order together: share a link, friends add dishes that fit everyone's diet and allergens, and only you confirm.</p>
-        <button id="groupStartBtn" type="button" class="btn ghost small wide">👥 Start a group order</button>
-        <div id="groupCreate" class="group-create" hidden>
-          <label class="field compact">
-            <span>Restaurant</span>
-            <select id="groupRestaurant"></select>
-          </label>
-          <div class="group-create-actions">
-            <button id="groupCreateBtn" type="button" class="btn primary small">Create share link</button>
-            <button id="groupCancelBtn" type="button" class="btn ghost small">Cancel</button>
-          </div>
-        </div>
-      </div>
-      <div id="groupPanel" class="group-panel" hidden></div>
-    </div>
-  </section>
-
-  <section id="panelAccount" class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheetTitleAccount" hidden>
-    <header class="sheet-head">
-      <span class="sheet-icon" aria-hidden="true">👤</span>
-      <h2 id="sheetTitleAccount" class="sheet-title">Your account</h2>
-      <button type="button" class="icon-btn sheet-close" data-close-panel aria-label="Close account">✕</button>
-    </header>
-    <div class="sheet-body">
-      <section class="account-block" aria-label="Your profile">
+    <aside class="sidebar" aria-label="Profile and app menu">
+      <section class="card profile-card" aria-label="Your profile">
+        <div class="profile-eyebrow" aria-hidden="true">👤 Your account</div>
         <div class="profile-row">
           <div class="profile-avatar" id="profileAvatar" aria-hidden="true">🙂</div>
           <div class="profile-info">
@@ -368,19 +237,127 @@
         </form>
       </section>
 
-      <section class="account-block" aria-label="Spending summary">
-        <h3 class="account-heading">📊 Your spending</h3>
-        <div id="insights" class="insights-body"></div>
-      </section>
+      <nav class="card side-menu-list" aria-label="App menu">
+        <details class="side-menu" name="sidebar-menu" id="menuCart">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">🛒</span>
+            <span class="side-title">Your cart</span>
+            <span id="cartCount" class="badge">0 items</span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body">
+            <p id="cartRestaurant" class="cart-restaurant" hidden></p>
+            <div id="cart" class="cart-body"></div>
+            <button id="reorderBtn" type="button" class="btn ghost small wide reorder-btn">🔁 My usual — reorder my last meal</button>
+            <div id="cartFooter" class="cart-footer" hidden>
+              <div class="total-row"><span>Total</span><strong id="cartTotal">₹0</strong></div>
+              <button id="reviewBtn" type="button" class="btn primary wide">Review &amp; order in chat</button>
+              <p class="muted tiny center">Genie will show a preview. Reply “yes” to place the order.</p>
+            </div>
+          </div>
+        </details>
 
-      <section class="account-block" aria-label="Location">
-        <h3 class="account-heading">📍 Location</h3>
-        <div class="location-body">
-          <button id="useLocation" type="button" class="btn ghost small wide">📍 Use my location</button>
-          <p class="muted tiny">Matching you to the nearest served city (within 40 km). Changing city clears your cart.</p>
-        </div>
-      </section>
-    </div>
+        <details class="side-menu" name="sidebar-menu" id="menuOrders">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">📦</span>
+            <span class="side-title">Orders</span>
+            <span id="ordersCount" class="badge" hidden>0</span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body">
+            <div id="orders" class="orders-body"></div>
+          </div>
+        </details>
+
+        <details class="side-menu" name="sidebar-menu" id="menuFavorites">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">❤️</span>
+            <span class="side-title">Favourites</span>
+            <span id="favCount" class="badge" hidden>0</span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body">
+            <div id="favorites" class="favorites-body"></div>
+          </div>
+        </details>
+
+        <details class="side-menu" name="sidebar-menu" id="menuGroup">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">👥</span>
+            <span class="side-title">Group order</span>
+            <span id="groupBadge" class="badge" hidden></span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body">
+            <div id="groupIdle" class="group-idle">
+              <p class="muted tiny">Order together: share a link, friends add dishes that fit everyone's diet and allergens, and only you confirm.</p>
+              <button id="groupStartBtn" type="button" class="btn ghost small wide">👥 Start a group order</button>
+              <div id="groupCreate" class="group-create" hidden>
+                <label class="field compact">
+                  <span>Restaurant</span>
+                  <select id="groupRestaurant"></select>
+                </label>
+                <div class="group-create-actions">
+                  <button id="groupCreateBtn" type="button" class="btn primary small">Create share link</button>
+                  <button id="groupCancelBtn" type="button" class="btn ghost small">Cancel</button>
+                </div>
+              </div>
+            </div>
+            <div id="groupPanel" class="group-panel" hidden></div>
+          </div>
+        </details>
+
+        <details class="side-menu" name="sidebar-menu" id="menuDiscover">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">⚡</span>
+            <span class="side-title">Quick filters &amp; picks</span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body discover-body">
+            <div class="filter-bar" aria-label="Quick filters">
+              <span class="filter-title">Quick filters</span>
+              <div class="filter-chips" id="filterChips">
+                <button type="button" class="filter-chip" data-filter="budget" aria-pressed="false">💸 Under ₹200</button>
+                <button type="button" class="filter-chip" data-filter="fast" aria-pressed="false">⏱️ Under 30 min</button>
+                <button type="button" class="filter-chip" data-filter="rated" aria-pressed="false">⭐ Rating 4+</button>
+                <button type="button" class="filter-chip" data-filter="spicy" aria-pressed="false">🌶️ Spicy</button>
+              </div>
+            </div>
+            <div class="suggestions-head">
+              <span id="mealLabel" class="meal-label">✨ Suggested for you</span>
+            </div>
+            <div class="suggestions" id="suggestions" aria-label="Quick prompts">
+              <button type="button" class="suggestion" data-prompt="Spicy veg dosa under ₹300">🌶️ Spicy veg dosa under ₹300</button>
+              <button type="button" class="suggestion" data-prompt="Best rated biryani under ₹400">🍛 Best biryani under ₹400</button>
+              <button type="button" class="suggestion" data-prompt="What is in my cart?">🛒 What's in my cart?</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="side-menu" name="sidebar-menu" id="menuInsights">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">📊</span>
+            <span class="side-title">Your spending</span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body">
+            <div id="insights" class="insights-body"></div>
+          </div>
+        </details>
+
+        <details class="side-menu" name="sidebar-menu" id="menuLocation">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">📍</span>
+            <span class="side-title">Location</span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body location-body">
+            <button id="useLocation" type="button" class="btn ghost small wide">📍 Use my location</button>
+            <p class="muted tiny">Matching you to the nearest served city (within 40 km). Changing city clears your cart.</p>
+          </div>
+        </details>
+      </nav>
+    </aside>
   </section>
 </main>
 </body>

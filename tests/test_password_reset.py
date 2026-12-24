@@ -290,8 +290,8 @@ def test_email_delivery_failure_falls_back_to_address_and_unconfigured_resend_re
     assert forgot_resend("pr_missing").status_code == 400
 
 
-# ---------- UI: bottom app tabs, slide-up sheets, login-page reset flow ----------
-def test_ui_has_bottom_app_tabs_sheets_and_login_page_reset_without_presets():
+# ---------- UI: previous app-style sidebar menus, login-page reset flow ----------
+def test_ui_has_sidebar_menu_and_login_page_reset_without_presets():
     index = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     script = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     css = (ROOT / "web" / "style.css").read_text(encoding="utf-8")
@@ -303,21 +303,19 @@ def test_ui_has_bottom_app_tabs_sheets_and_login_page_reset_without_presets():
     assert "filter-bar" not in chat_html and 'id="filterChips"' not in chat_html
     assert 'id="suggestions"' not in chat_html and 'id="mealLabel"' not in chat_html
 
-    # App-style bottom buttons below the chat, with panels outside the chat card.
-    tabs_start = index.index('<nav class="app-tabs"')
-    tabs_end = index.index("</nav>", tabs_start)
-    tabs_html = index[tabs_start:tabs_end]
-    for name in ("picks", "cart", "orders", "favorites", "group", "account"):
-        assert f'data-panel="{name}"' in tabs_html and f'aria-controls="panel{name.capitalize()}"' in tabs_html
-        assert f'id="panel{name.capitalize()}"' in index
+    # Restored app-style sidebar: collapsible details rows, one open at a time.
+    for needed in ('class="sidebar"', 'id="menuCart"', 'id="menuOrders"', 'id="menuFavorites"',
+                   'id="menuGroup"', 'id="menuDiscover"', 'id="menuInsights"', 'id="menuLocation"',
+                   'class="side-menu"', 'class="side-menu-head"'):
+        assert needed in index, needed
     for needed in ('id="cartCount"', 'id="ordersCount"', 'id="favCount"', 'id="groupBadge"',
-                   'id="sheetBackdrop"', 'id="filterChips"', 'id="suggestions"', 'id="mealLabel"',
+                   'id="filterChips"', 'id="suggestions"', 'id="mealLabel"',
                    'id="cart"', 'id="orders"', 'id="favorites"', 'id="groupPanel"',
                    'id="insights"', 'id="profileForm"', 'id="useLocation"'):
         assert needed in index, needed
-    # Old recovery-question setup and accordion sidebar are gone.
-    for gone in ("securityQuestion", "securityAnswer", "recoveryForm", "recoveryStatus",
-                 "side-menu", 'class="sidebar"', "has_recovery_question"):
+    for gone in ('class="app-tabs"', 'id="sheetBackdrop"', 'id="panelPicks"', 'id="panelAccount"',
+                 "securityQuestion", "securityAnswer", "recoveryForm", "recoveryStatus",
+                 "menuRecovery", "has_recovery_question"):
         assert gone not in index, gone
 
     # Login-page reset form supports both emailed code and saved-address verification.
@@ -326,16 +324,26 @@ def test_ui_has_bottom_app_tabs_sheets_and_login_page_reset_without_presets():
                    'id="fpConfirm"', 'id="forgotResend"', 'id="forgotMethod"'):
         assert needed in index, needed
     assert "salted hash" in index
+    assert "/style.css?v=" in index and "/app.js?v=" in index
     for needed in ("/api/forgot/start", "/api/forgot/resend", "/api/forgot/reset",
-                   "openForgot", "bindForgot", "bindAppPanels", "showPanel", "closePanel",
-                   "togglePanel", "email_otp"):
+                   "openForgot", "bindForgot", "openSidebarMenu", "bindSidebarMenus",
+                   "email_otp"):
         assert needed in script, needed
     for gone in ("/api/forgot/question", "/api/security/question", "security_question",
-                 "security_answer", "has_recovery_question", "openSidebarMenu",
-                 "bindSidebarMenus", "renderRecovery", "bindRecovery"):
+                 "security_answer", "has_recovery_question", "bindAppPanels", "showPanel",
+                 "closePanel", "togglePanel", "renderRecovery", "bindRecovery",
+                 "openRecoveryEdit", "closeRecoveryEdit"):
         assert gone not in script, gone
     assert "innerHTML =" not in script and "innerHTML=" not in script
     assert "http://" not in index and "https://" not in index
-    assert ".app-tabs" in css and ".app-tab " in css and ".sheet-panel" in css and ".app-tab[aria-expanded=\"true\"]" in css
-    assert ".side-menu" not in css and ".recovery-body" not in css and ".signup-recovery" not in css
+    assert ".side-menu" in css and ".side-menu-head" in css and ".sidebar" in css
+    assert ".app-tabs" not in css and ".sheet-panel" not in css
+    assert ".recovery-body" not in css and ".signup-recovery" not in css
     assert ".forgot-form" in css and ".forgot-resend-row" in css and "otp-" not in css.lower()
+
+    # App shell assets are served no-store so a stale cached script can never be paired
+    # with fresh HTML after a deploy.
+    for path in ("/", "/app.js", "/style.css"):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert "no-store" in response.headers.get("cache-control", ""), path

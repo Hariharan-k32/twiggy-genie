@@ -18,5 +18,5 @@
 ## Open risks
 - /api/eval/token is public because the challenge tests require it.
 - Rate limits trust the last X-Forwarded-For entry, so they assume a hosting proxy.
-- No email verification or logout-everywhere button; password reset uses an emailed 6-digit code when an email provider is configured, otherwise verification against the saved delivery address (accounts without a saved address cannot reset until a provider is configured).
+- No email verification or logout-everywhere button; password reset uses an emailed 6-digit code when an email provider is configured, otherwise verification against the saved delivery address (new signups must provide one; older accounts without a saved address cannot reset until a provider is configured).
 - Dependencies were checked by web search, not with a scanner. Run `pip-audit` before submitting.

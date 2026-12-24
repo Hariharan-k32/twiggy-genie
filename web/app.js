@@ -425,10 +425,15 @@ function bindAuth() {
       if (!Number.isFinite(budget) || budget < 1 || budget > 100000) {
         error.textContent = "Budget must be between ₹1 and ₹1,00,000."; $("budget").focus(); return;
       }
+      const address = $("address").value.trim();
+      if (address.length < 3) {
+        error.textContent = "Enter your delivery address (at least 3 characters) — it also verifies password resets.";
+        $("address").focus(); return;
+      }
       Object.assign(body, {
         city: $("city").value,
         diet: dietInput ? dietInput.value : "veg",
-        address: $("address").value.trim(),
+        address,
         budget,
         allergens: allergenList(),
       });
@@ -461,7 +466,6 @@ function bindAuth() {
 
 // ---------- app shell ----------
 function showAuth() {
-  closePanel();
   closeProfileEdit();
   setAuthMode("login");
   $("app").hidden = true;
@@ -640,62 +644,23 @@ function bindProfile() {
   });
 }
 
-// ---------- bottom app tabs + slide-up sheets (one panel open at a time) ----------
-let openPanelName = null;
-
-function panelFor(name) {
-  return $(`panel${String(name || "").charAt(0).toUpperCase()}${String(name || "").slice(1)}`);
-}
-
-function tabFor(name) {
-  return document.querySelector(`.app-tab[data-panel="${name}"]`);
-}
-
-function closePanel() {
-  if (!openPanelName) return;
-  const panel = panelFor(openPanelName);
-  const tab = tabFor(openPanelName);
-  if (panel) panel.hidden = true;
-  if (tab) {
-    tab.setAttribute("aria-expanded", "false");
-    tab.setAttribute("aria-selected", "false");
-  }
-  openPanelName = null;
-  const backdrop = $("sheetBackdrop");
-  if (backdrop) backdrop.hidden = true;
-}
-
-function showPanel(name) {
-  const panel = panelFor(name);
-  const tab = tabFor(name);
-  if (!panel || !tab) return;
-  closePanel();
-  openPanelName = name;
-  panel.hidden = false;
-  tab.setAttribute("aria-expanded", "true");
-  tab.setAttribute("aria-selected", "true");
-  $("sheetBackdrop").hidden = false;
-  const body = panel.querySelector(".sheet-body");
-  if (body) body.scrollTop = 0;
-  const focusTarget = panel.querySelector(".sheet-body button, .sheet-body input, .sheet-body select");
-  if (focusTarget) focusTarget.focus({ preventScroll: true });
-}
-
-function togglePanel(name) {
-  if (openPanelName === name) closePanel();
-  else showPanel(name);
-}
-
-function bindAppPanels() {
-  document.querySelectorAll(".app-tab").forEach((tab) => {
-    tab.addEventListener("click", () => togglePanel(tab.dataset.panel));
+// ---------- sidebar app menu (one section open at a time) ----------
+function openSidebarMenu(id) {
+  const menu = $(id);
+  if (!menu || menu.open) return;
+  document.querySelectorAll(".side-menu").forEach((other) => {
+    if (other !== menu && other.open) other.open = false;
   });
-  $("sheetBackdrop").addEventListener("click", closePanel);
-  document.querySelectorAll("[data-close-panel]").forEach((button) => {
-    button.addEventListener("click", closePanel);
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && openPanelName) closePanel();
+  menu.open = true;
+}
+
+function bindSidebarMenus() {
+  const menus = Array.from(document.querySelectorAll(".side-menu"));
+  menus.forEach((menu) => {
+    menu.addEventListener("toggle", () => {
+      if (!menu.open) return;
+      menus.forEach((other) => { if (other !== menu && other.open) other.open = false; });
+    });
   });
 }
 
@@ -949,8 +914,6 @@ function bindFilters() {
       if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
       if (!response.ok) { toast(data.error || "Could not apply filters.", "error"); return; }
       renderFilterBubble(data);
-      closePanel();
-      scrollChat();
     } catch (_) {
       toast("Network error while filtering dishes.", "error");
     }
@@ -963,8 +926,8 @@ function showCart(cart) {
   body.textContent = "";
   const items = (cart && cart.items) || [];
   const count = items.reduce((sum, i) => sum + i.quantity, 0);
-  $("cartCount").hidden = !count;
-  $("cartCount").textContent = count > 9 ? "9+" : String(count);
+  $("cartCount").hidden = false;
+  $("cartCount").textContent = count ? `${count} item${count > 1 ? "s" : ""}` : "0 items";
   const restaurant = cart && cart.restaurant_name;
   $("cartRestaurant").hidden = !restaurant;
   $("cartRestaurant").textContent = restaurant ? `From ${restaurant}` : "";
@@ -1601,7 +1564,7 @@ function renderGroup(g) {
 async function initGroupView() {
   const id = (groupState && groupState.group_id) || groupIdFromPath();
   if (id) {
-    showPanel("group");
+    openSidebarMenu("menuGroup");
     await loadGroup(id, true);
   } else resetGroupView();
 }
@@ -1840,7 +1803,7 @@ function startChat() {
   addBotMessage(
     `Hi ${name}! 👋 I'm Genie, your food concierge.\n\n` +
     `Tell me what you're craving — a dish, cuisine, budget or mood — and I'll find safe picks for your ${diet} profile${allergenNote}. ` +
-    `Try a suggested pick or quick filter in the Picks tab, or ask something like **"spicy veg dinner under ₹350"**. I'll always show a preview before placing an order.`
+    `Try a suggested pick or quick filter in the sidebar, or ask something like **"spicy veg dinner under ₹350"**. I'll always show a preview before placing an order.`
   );
 }
 
@@ -1918,12 +1881,10 @@ function bindChat() {
   $("suggestions").addEventListener("click", (event) => {
     const button = event.target.closest("[data-prompt]");
     if (!button) return;
-    closePanel();
     sendMessage(button.dataset.prompt || button.textContent);
   });
 
   $("reviewBtn").addEventListener("click", () => {
-    closePanel();
     sendMessage("Review my cart and show the order preview.");
     $("message").focus();
   });
@@ -1997,7 +1958,7 @@ function init() {
   bindOrders();
   bindLocation();
   bindProfile();
-  bindAppPanels();
+  bindSidebarMenus();
   bindFilters();
   bindGroup();
   bindSpeech();

@@ -41,7 +41,10 @@ def sse(event: dict) -> str:
 
 
 async def static(request: Request):
-    return FileResponse(WEB / FILES[request.url.path])
+    # Always revalidate the single-page app and its assets so a cached app.js/style.css
+    # can never be mixed with new HTML after a deploy.
+    return FileResponse(WEB / FILES[request.url.path],
+                        headers={"Cache-Control": "no-store, max-age=0"})
 
 
 IMAGE_NAME = re.compile(r"^[a-z0-9_]+\.(?:jpg|jpeg|png|svg)$")
@@ -244,7 +247,7 @@ async def group_confirm(request: Request):
 
 async def group_page(request: Request):
     """Share links (/g/<id>) open the single-page app, which then shows the group panel."""
-    return FileResponse(WEB / "index.html")
+    return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-store, max-age=0"})
 
 
 async def cart_item(request: Request):
