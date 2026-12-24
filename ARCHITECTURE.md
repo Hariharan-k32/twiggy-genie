@@ -15,7 +15,7 @@
 | app/web.py, web/ | chat UI, cart, food cards, favourites, insights, profile editor, location button, filters, group panel with bill split, live tracking, order ratings |
 | app/db.py | SQLite locally / Postgres in production, schema and query API |
 | app/security.py | rate limits, size limit, security headers (strict CSP unchanged) |
-| app/images.py | dish name to local representative photo mapping (placeholder fallback) |
+| app/images.py | dataset dish/cuisine image paths to local representative photos (placeholder fallback) |
 | evals/run.py | 40-intent eval runner in local (in-process) mode and remote (public web API) mode |
 
 ## Decisions
@@ -56,12 +56,17 @@
   Each member can change/remove their own lines and the owner can remove any line. `shares` in the
   group summary attributes each member's dish quantity and subtotal (sum equals `total`), so the
   bill split is derived from stored lines with no payment step.
-- **Food cards (feature 7):** `app/images.py` maps dish name/veg type to a local photo in
-  `web/images/` (all credited in `CREDITS.md`, including Wikimedia Commons license links) or
-  `placeholder.svg`. The server adds `image` to suggestions, filter results and group menus; the
-  card always prints "Representative image", never claims the photo is the restaurant's dish, and
-  falls back to the placeholder on load error. `/images/{filename}` only serves allowlisted local
-  names matching a strict regex; no remote URLs.
+- **Food cards and dataset images (feature 7):** every record in `data/restaurants.json`
+  (120) and `data/dishes.json` (3000) carries an `image` path pointing at a local photo in
+  `web/images/`; the database schema and seed keep `image` columns (with an additive migration
+  for existing SQLite/Postgres tables). `app/images.py` validates explicit dataset paths and
+  keeps a dish-name/cuisine fallback plus `placeholder.svg`, with all photos credited in
+  `CREDITS.md` (Wikimedia Commons license links). The server adds `image` to suggestions, filter
+  results, favourites, group menus and the restaurant list; MCP tool outputs stay unchanged and
+  the agent looks up the dish photo when building chat cards. The card always prints
+  "Representative image", never claims the photo is the restaurant's dish, and falls back to the
+  placeholder on load error. `/images/{filename}` only serves allowlisted local names matching
+  a strict regex; no remote URLs.
 - **Favourites (feature 8):** a `favorites(user_id, dish_id)` table. Adding re-checks the dish
   through `_blocked` (only currently safe dishes can be saved); listing re-checks each saved dish
   against the current profile and reports `available` plus a reason, so stricter profile edits

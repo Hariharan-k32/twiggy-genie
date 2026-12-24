@@ -8,6 +8,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from app import agent, auth, db, shop
+from app.images import IMAGE_FILES
 from app.rules import ShopError
 
 WEB = Path(__file__).resolve().parent.parent / "web"
@@ -53,7 +54,7 @@ IMAGE_NAME = re.compile(r"^[a-z0-9_]+\.(?:jpg|jpeg|png|svg)$")
 async def image_file(request: Request):
     """Serve only the credited local food photos (no path traversal, no remote URLs)."""
     name = request.path_params["filename"]
-    if not IMAGE_NAME.fullmatch(name):
+    if not IMAGE_NAME.fullmatch(name) or f"/images/{name}" not in IMAGE_FILES:
         return JSONResponse({"error": "not found"}, 404)
     path = WEB / "images" / name
     if not path.is_file():

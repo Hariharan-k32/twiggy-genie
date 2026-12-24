@@ -60,6 +60,7 @@ def _card_dish(dish, restaurant) -> dict | None:
     if not dish_id or not name:
         return None
     veg_type = "nonveg" if str(dish.get("veg_type") or "") == "nonveg" else "veg"
+    stored = db.one("SELECT image FROM dishes WHERE id=?", dish_id)
     return {
         "dish_id": dish_id,
         "name": name,
@@ -69,7 +70,7 @@ def _card_dish(dish, restaurant) -> dict | None:
         "spice_level": _number(dish.get("spice_level"), int, 0),
         "veg_type": veg_type,
         "eta_minutes": _number(dish.get("eta_minutes"), int, 0),
-        "image": dish_image(name, veg_type),
+        "image": dish_image(name, veg_type, stored["image"] if stored else None),
     }
 
 

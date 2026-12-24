@@ -14,6 +14,7 @@
 | Huge requests | 64 KB limit on declared length (the MCP SDK also caps bodies) |
 | Prompt injection | descriptions dropped, order gate in code |
 | Bad input | diet, allergen, budget, location validation |
+| Unsafe image paths | `/images/{filename}` allows only flat `[a-z0-9_]+` names from the local `web/images/` allowlist; remote URLs and traversal are rejected, CSP keeps `default-src 'self'` |
 
 ## Open risks
 - /api/eval/token is public because the challenge tests require it.

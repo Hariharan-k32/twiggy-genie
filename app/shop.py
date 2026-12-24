@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timedelta
 
 from app import db
-from app.images import dish_image
+from app.images import dish_image, restaurant_image
 from app.rules import (DIETS, HIGH_VALUE_LIMIT, IST, MEAL_KEYWORDS, MEAL_LABELS, ShopError,
                        diet_allows, distance_km, eta_minutes, is_open, meal_for_hour,
                        normalise_allergens)
@@ -137,7 +137,7 @@ def meal_suggestions(user_id: int, hour: int | None = None) -> dict:
         picks.append({"dish_id": dish["id"], "name": dish["name"], "price": dish["price"],
                       "restaurant": dish["restaurant"], "rating": dish["rating"],
                       "spice_level": dish["spice_level"], "eta_minutes": view["eta_minutes"],
-                      "image": dish_image(dish["name"], dish["veg_type"]),
+                      "image": dish_image(dish["name"], dish["veg_type"], dish["image"]),
                       "prompt": f"Order {dish['name']} from {dish['restaurant']} for {meal}"})
         if len(picks) == 4:
             break
@@ -181,8 +181,10 @@ def quick_filter(user_id: int, keys: list[str]) -> dict:
             if item["rating"] < limits["min_rating"]:
                 continue
             seen.add(item["dish_id"])
+            stored = db.one("SELECT image FROM dishes WHERE id=?", item["dish_id"])
             picks.append({**item, "restaurant": group["name"],
-                          "image": dish_image(item["name"], item["veg_type"])})
+                          "image": dish_image(item["name"], item["veg_type"],
+                                              stored["image"] if stored else None)})
             if len(picks) == 8:
                 break
         if len(picks) == 8:
@@ -206,7 +208,7 @@ def list_favorites(user_id: int) -> dict:
         item = {"dish_id": dish["id"], "name": dish["name"], "price": dish["price"],
                 "veg_type": dish["veg_type"], "restaurant": dish["restaurant"],
                 "rating": dish["rating"], "spice_level": dish["spice_level"],
-                "image": dish_image(dish["name"], dish["veg_type"]),
+                "image": dish_image(dish["name"], dish["veg_type"], dish["image"]),
                 "available": reason is None}
         if reason is None:
             item["eta_minutes"] = _view(user, dish)["eta_minutes"]
@@ -382,10 +384,11 @@ GROUP_ITEM_SQL = """SELECT gi.user_id member_id, gi.quantity group_quantity, u.e
 def list_restaurants(user_id: int) -> list[dict]:
     """Open restaurants in the user's city, for starting a group order."""
     user = _user(user_id)
-    rows = db.all_rows("SELECT id, name, cuisine, rating, city, is_open, open_hours FROM restaurants "
-                       "WHERE city=? ORDER BY rating DESC", user["city"])
+    rows = db.all_rows("SELECT id, name, cuisine, rating, city, is_open, open_hours, image "
+                       "FROM restaurants WHERE city=? ORDER BY rating DESC", user["city"])
     return [{"restaurant_id": r["id"], "name": r["name"], "cuisine": r["cuisine"],
-             "rating": r["rating"]} for r in rows if is_open(r["is_open"], r["open_hours"])]
+             "rating": r["rating"], "image": restaurant_image(r["cuisine"], r["image"])}
+            for r in rows if is_open(r["is_open"], r["open_hours"])]
 
 
 def _group_row(group_id: str):
@@ -580,7 +583,7 @@ def group_menu(user_id: int, group_id: str) -> dict:
         dishes.append({"dish_id": dish["id"], "name": dish["name"], "price": dish["price"],
                        "veg_type": dish["veg_type"], "spice_level": dish["spice_level"],
                        "rating": dish["rating"],
-                       "image": dish_image(dish["name"], dish["veg_type"])})
+                       "image": dish_image(dish["name"], dish["veg_type"], dish["image"])})
     return {"group_id": group_id, "dishes": dishes, "hidden_for_group_safety": len(rows) - len(dishes)}
 
 

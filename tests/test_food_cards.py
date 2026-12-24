@@ -11,7 +11,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from app import auth, db, shop
-from app.images import IMAGE_FILES, PLACEHOLDER, dish_image
+from app.images import IMAGE_FILES, PLACEHOLDER, dish_image, restaurant_image
 from app.security import HEADERS
 from app.web import image_file
 
@@ -21,17 +21,43 @@ IMAGES = ROOT / "web" / "images"
 db.init()
 
 
+def test_every_dataset_restaurant_and_dish_has_an_existing_local_image():
+    restaurants = json.loads((ROOT / "data" / "restaurants.json").read_text(encoding="utf-8"))
+    dishes = json.loads((ROOT / "data" / "dishes.json").read_text(encoding="utf-8"))
+    assert len(restaurants) == 120 and len(dishes) == 3000
+    for restaurant in restaurants:
+        path = restaurant["image"]
+        assert path.startswith("/images/") and path != PLACEHOLDER
+        assert path in IMAGE_FILES
+        assert (ROOT / "web" / path.lstrip("/")).is_file(), path
+        assert restaurant_image(restaurant["cuisine"], path) == path
+        assert restaurant_image(restaurant["cuisine"]) == path
+    for dish in dishes:
+        path = dish["image"]
+        assert path.startswith("/images/") and path != PLACEHOLDER
+        assert path in IMAGE_FILES
+        assert (ROOT / "web" / path.lstrip("/")).is_file(), path
+        assert dish_image(dish["name"], dish["veg_type"], path) == path
+        assert dish_image(dish["name"], dish["veg_type"]) == path
+
+
 def test_every_dish_resolves_to_an_existing_local_image_or_placeholder():
     dishes = json.loads((ROOT / "data" / "dishes.json").read_text(encoding="utf-8"))
     seen = set()
     for dish in dishes:
-        path = dish_image(dish["name"], dish["veg_type"])
+        path = dish_image(dish["name"], dish["veg_type"], dish.get("image"))
+        assert path == dish["image"]
         assert path in IMAGE_FILES
         assert (ROOT / "web" / path.lstrip("/")).is_file(), path
         seen.add(path)
-    assert PLACEHOLDER in seen, "some dishes should use the placeholder"
-    assert len(seen) > 2, "several dish types should get representative photos"
-    assert IMAGE_FILES == seen
+    assert PLACEHOLDER not in seen, "every dataset dish now has a local photo"
+    assert len(seen) >= 40, "each dish type should have its own representative photo"
+    assert seen <= IMAGE_FILES
+    disk = {f"/images/{p.name}" for p in IMAGES.iterdir() if p.is_file()}
+    assert IMAGE_FILES == disk
+    assert dish_image("Something Unknown", "veg") == PLACEHOLDER
+    assert dish_image("Mystery Biryani", "veg") == "/images/biryani_veg.jpg"
+    assert dish_image("Mystery Biryani", "nonveg") == "/images/biryani_chicken.jpg"
 
 
 def test_image_mapping_picks_sensible_representative_photos():
@@ -45,9 +71,24 @@ def test_image_mapping_picks_sensible_representative_photos():
     assert dish_image("Chole Bhature", "veg") == "/images/chole_bhature.jpg"
     assert dish_image("Pav Bhaji", "veg") == "/images/pav_bhaji.jpg"
     assert dish_image("Sprouts Chaat", "veg") == "/images/chaat.jpg"
-    assert dish_image("Vada Pav", "veg") == "/images/samosa.jpg"
-    assert dish_image("Aloo Paratha", "veg") == PLACEHOLDER
+    assert dish_image("Vada Pav", "veg") == "/images/dish_vada_pav.jpg"
+    assert dish_image("Aloo Paratha", "veg") == "/images/dish_aloo_paratha.jpg"
+    assert dish_image("Butter Chicken", "nonveg") == "/images/dish_butter_chicken.jpg"
+    assert dish_image("Chilli Paneer", "veg") == "/images/dish_chilli_paneer.jpg"
+    assert dish_image("Quinoa Salad", "veg") == "/images/dish_quinoa_salad.jpg"
     assert dish_image("Something Unknown", "veg") == PLACEHOLDER
+    # An explicit dataset image wins when it is a known local file.
+    assert dish_image("Something Unknown", "veg", "/images/dish_dabeli.jpg") == "/images/dish_dabeli.jpg"
+    assert dish_image("Aloo Paratha", "veg", "/images/../app.js") == "/images/dish_aloo_paratha.jpg"
+    assert restaurant_image("South Indian") == "/images/restaurant_south_indian.jpg"
+    assert restaurant_image("Chinese") == "/images/restaurant_chinese.jpg"
+    assert restaurant_image("Street Food") == "/images/restaurant_street_food.jpg"
+    assert restaurant_image("Healthy") == "/images/restaurant_healthy.jpg"
+    assert restaurant_image("North Indian") == "/images/restaurant_north_indian.jpg"
+    assert restaurant_image("Seafood") == "/images/restaurant_seafood.jpg"
+    assert restaurant_image("Biryani") == "/images/restaurant_biryani.jpg"
+    assert restaurant_image("Desserts") == "/images/restaurant_desserts.jpg"
+    assert restaurant_image("Something Unknown") == PLACEHOLDER
 
 
 def test_every_photo_is_freely_licensed_and_credited():
@@ -69,10 +110,12 @@ def test_every_photo_is_freely_licensed_and_credited():
 
 
 def test_food_card_payloads_include_photo_fields():
+    dataset = {d["id"]: d for d in json.loads((ROOT / "data" / "dishes.json").read_text(encoding="utf-8"))}
     user = auth.create_user({"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500})
     for meal_hour in (8, 13, 17, 20):
         result = shop.meal_suggestions(user, hour=meal_hour)
         for item in result["suggestions"]:
+            assert item["image"] == dataset[item["dish_id"]]["image"]
             assert item["image"].startswith("/images/")
             assert (ROOT / "web" / item["image"].lstrip("/")).is_file()
             for field in ("name", "restaurant", "price", "eta_minutes", "rating"):
@@ -80,10 +123,18 @@ def test_food_card_payloads_include_photo_fields():
     for key in ("budget", "fast", "rated", "spicy"):
         result = shop.quick_filter(user, [key])
         for dish in result["dishes"]:
+            assert dish["image"] == dataset[dish["dish_id"]]["image"]
             assert dish["image"].startswith("/images/")
             assert (ROOT / "web" / dish["image"].lstrip("/")).is_file()
             for field in ("name", "restaurant", "price", "eta_minutes", "rating"):
                 assert dish[field] not in (None, ""), field
+    favorite = shop.set_favorite(user, result["dishes"][0]["dish_id"])
+    for item in favorite["favorites"]:
+        assert item["image"] == dataset[item["dish_id"]]["image"]
+    restaurants = {r["id"]: r for r in json.loads((ROOT / "data" / "restaurants.json").read_text(encoding="utf-8"))}
+    for listed in shop.list_restaurants(user):
+        assert listed["image"] == restaurants[listed["restaurant_id"]]["image"]
+        assert (ROOT / "web" / listed["image"].lstrip("/")).is_file()
 
 
 def test_app_labels_images_as_representative_and_falls_back_to_placeholder():
@@ -105,6 +156,12 @@ def test_local_image_route_serves_only_known_safe_files():
     svg = client.get("/images/placeholder.svg")
     assert svg.status_code == 200
     assert "image/svg+xml" in svg.headers["content-type"]
+    new_photo = client.get("/images/dish_aloo_paratha.jpg")
+    assert new_photo.status_code == 200
+    assert new_photo.headers["content-type"] == "image/jpeg"
+    restaurant_cover = client.get("/images/restaurant_south_indian.jpg")
+    assert restaurant_cover.status_code == 200
+    assert restaurant_cover.headers["content-type"] == "image/jpeg"
     assert client.get("/images/not-a-real-file.jpg").status_code == 404
     assert client.get("/images/..%2Fapp.js").status_code == 404
     assert client.get("/images/..%5Capp.js").status_code == 404
