@@ -14,6 +14,8 @@ let token = sessionStorage.getItem("token");
 let authMode = "login";
 let forgotStep = 1;
 let forgotEmail = "";
+let forgotChallenge = "";
+let forgotResendTimer = null;
 let busy = false;
 let cartBusy = false;
 let profile = null;
@@ -124,17 +126,40 @@ function toggleTheme() {
 }
 
 // ---------- auth view ----------
+function stopForgotCountdown() {
+  if (forgotResendTimer) { clearInterval(forgotResendTimer); forgotResendTimer = null; }
+}
+
+function renderForgotStep() {
+  const login = forgotStep === 1;
+  $("forgotStep2").hidden = login;
+  $("fpEmail").disabled = !login;
+  $("forgotSubmit").textContent = login ? "Continue" : "Reset password";
+  if (login) $("forgotOtpFields").hidden = true;
+}
+
+function resetForgotForm() {
+  forgotStep = 1;
+  forgotEmail = "";
+  forgotChallenge = "";
+  stopForgotCountdown();
+  $("forgotForm").reset();
+  $("forgotStep2").hidden = true;
+  $("forgotOtpFields").hidden = true;
+  $("forgotAddressFields").hidden = true;
+  $("forgotError").textContent = "";
+  $("forgotResendHint").textContent = "";
+  $("forgotResend").disabled = false;
+  $("fpEmail").disabled = false;
+  $("forgotSubmit").disabled = false;
+  $("forgotSubmit").textContent = "Continue";
+}
+
 function setAuthMode(mode) {
   authMode = mode;
   const isSignup = mode === "signup";
-  forgotStep = 1;
-  forgotEmail = "";
-  $("forgotForm").reset();
+  if ($("forgotForm")) resetForgotForm();
   $("forgotForm").hidden = true;
-  $("forgotStep2").hidden = true;
-  $("forgotError").textContent = "";
-  $("fpEmail").disabled = false;
-  $("forgotSubmit").textContent = "Continue";
   $("auth").hidden = false;
   $("authTabs").hidden = false;
   $("tabLogin").classList.toggle("is-active", !isSignup);
@@ -153,18 +178,12 @@ function setAuthMode(mode) {
 }
 
 function openForgot() {
-  forgotStep = 1;
-  forgotEmail = "";
-  $("forgotForm").reset();
-  $("forgotStep2").hidden = true;
-  $("forgotError").textContent = "";
-  $("fpEmail").disabled = false;
-  $("forgotSubmit").textContent = "Continue";
+  resetForgotForm();
   $("auth").hidden = true;
   $("authTabs").hidden = true;
   $("forgotForm").hidden = false;
   $("authTitle").textContent = "Reset your password";
-  $("authSubtitle").textContent = "Enter your email to see the recovery question you set — no OTP needed.";
+  $("authSubtitle").textContent = "Enter your email — we'll verify it's you before setting a new password.";
   $("fpEmail").focus();
 }
 
@@ -173,80 +192,162 @@ function closeForgot() {
   $("email").focus();
 }
 
+function startForgotCountdown(seconds) {
+  stopForgotCountdown();
+  let left = Math.max(0, Math.floor(Number(seconds) || 0));
+  const resend = $("forgotResend");
+  const hint = $("forgotResendHint");
+  const paint = () => {
+    if (left > 0) {
+      resend.disabled = true;
+      hint.textContent = `You can resend in ${left}s`;
+    } else {
+      resend.disabled = false;
+      hint.textContent = "";
+      stopForgotCountdown();
+    }
+    left -= 1;
+  };
+  paint();
+  if (left >= 0) forgotResendTimer = setInterval(paint, 1000);
+}
+
+function finishPasswordReset() {
+  const email = forgotEmail;
+  stopForgotCountdown();
+  setAuthMode("login");
+  $("email").value = email;
+  $("password").value = "";
+  $("password").focus();
+  toast("Password reset. Log in with your new password.", "success");
+}
+
 function bindForgot() {
   $("forgotLink").addEventListener("click", openForgot);
   $("forgotBack").addEventListener("click", closeForgot);
+
+  $("forgotResend").addEventListener("click", async () => {
+    if (forgotStep !== 2 || !forgotChallenge) return;
+    const button = $("forgotResend");
+    const error = $("forgotError");
+    if (button.disabled) return;
+    error.textContent = "";
+    button.disabled = true;
+    try {
+      const response = await api("/api/forgot/resend", { challenge_id: forgotChallenge });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        error.textContent = data.error || "Could not resend the code.";
+        const wait = Number(response.headers.get("Retry-After")) || Number((String(data.error || "").match(/\d+/) || [])[0]) || 0;
+        if (wait > 0) startForgotCountdown(wait); else button.disabled = false;
+        return;
+      }
+      $("fpCode").value = "";
+      $("fpCode").focus();
+      toast("A new reset code is on its way.", "success");
+      startForgotCountdown(data.resend_after_seconds || 60);
+    } catch (_) {
+      error.textContent = "Network error. Check your connection and try again.";
+      button.disabled = false;
+    }
+  });
 
   $("forgotForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const error = $("forgotError");
     const button = $("forgotSubmit");
     error.textContent = "";
+    if (button.disabled) return;
+
     if (forgotStep === 1) {
       const email = $("fpEmail").value.trim();
       if (!email || !email.includes("@")) {
         error.textContent = "Enter a valid email address."; $("fpEmail").focus(); return;
       }
-      if (button.disabled) return;
       button.disabled = true;
-      const label = button.textContent;
       button.textContent = "Checking…";
       try {
-        const response = await api("/api/forgot/question", { email });
+        const response = await api("/api/forgot/start", { email });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-          error.textContent = data.error || "Could not find a recovery question for that email.";
+          error.textContent = data.error || "Could not start password reset. Please try again.";
           return;
         }
         forgotEmail = email;
         forgotStep = 2;
-        $("forgotQuestion").textContent = data.question_text || "Recovery question";
-        $("forgotStep2").hidden = false;
-        $("fpEmail").disabled = true;
-        $("fpAnswer").value = "";
+        error.textContent = "";
         $("fpPassword").value = "";
         $("fpConfirm").value = "";
-        button.textContent = "Reset password";
-        $("authSubtitle").textContent = "Answer your recovery question and choose a new password.";
-        $("fpAnswer").focus();
+        renderForgotStep();
+        if (data.method === "email_otp" && data.challenge_id) {
+          forgotChallenge = data.challenge_id;
+          $("forgotOtpFields").hidden = false;
+          $("forgotAddressFields").hidden = true;
+          const minutes = Math.max(1, Math.round((Number(data.expires_in_seconds) || 300) / 60));
+          $("forgotMethod").textContent = `We sent a 6-digit reset code to ${data.email || "your registered email"}. It expires in ${minutes} minute${minutes === 1 ? "" : "s"}.`;
+          $("authSubtitle").textContent = "Enter the code from your email and choose a new password.";
+          $("fpCode").value = "";
+          $("fpCode").focus();
+          startForgotCountdown(data.resend_after_seconds || 60);
+        } else {
+          forgotChallenge = "";
+          $("forgotOtpFields").hidden = true;
+          $("forgotAddressFields").hidden = false;
+          $("forgotMethod").textContent = data.message || "Enter the delivery address saved on your account to verify it's you.";
+          $("authSubtitle").textContent = "Verify the delivery address saved at signup, then choose a new password.";
+          $("fpAddress").value = "";
+          $("fpAddress").focus();
+        }
       } catch (_) {
         error.textContent = "Network error. Check your connection and try again.";
       } finally {
         button.disabled = false;
-        if (forgotStep === 1) button.textContent = label;
+        if (forgotStep === 1) button.textContent = "Continue";
       }
       return;
     }
-    const answer = $("fpAnswer").value.trim();
+
+    const usingCode = forgotOtpFieldsShown();
     const password = $("fpPassword").value;
     const confirm = $("fpConfirm").value;
-    if (answer.length < 2) { error.textContent = "Enter the answer to your recovery question."; $("fpAnswer").focus(); return; }
+    if (usingCode) {
+      const code = $("fpCode").value.trim();
+      if (!/^\d{6}$/.test(code)) {
+        error.textContent = "Enter the 6-digit code from your email."; $("fpCode").focus(); return;
+      }
+    } else {
+      const address = $("fpAddress").value.trim();
+      if (address.length < 3) {
+        error.textContent = "Enter the delivery address saved on your account."; $("fpAddress").focus(); return;
+      }
+    }
     if (password.length < 8) { error.textContent = "New password must be at least 8 characters."; $("fpPassword").focus(); return; }
     if (password !== confirm) { error.textContent = "The passwords do not match."; $("fpConfirm").focus(); return; }
-    if (button.disabled) return;
+
     button.disabled = true;
-    const label = button.textContent;
     button.textContent = "Resetting…";
     try {
-      const response = await api("/api/forgot/reset", { email: forgotEmail, answer, new_password: password });
+      const body = usingCode
+        ? { challenge_id: forgotChallenge, code: $("fpCode").value.trim(), new_password: password }
+        : { email: forgotEmail, address: $("fpAddress").value.trim(), new_password: password };
+      const response = await api("/api/forgot/reset", body);
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         error.textContent = data.error || "Could not reset your password.";
         return;
       }
-      const email = forgotEmail;
-      setAuthMode("login");
-      $("email").value = email;
-      $("password").value = "";
-      $("password").focus();
-      toast("Password reset. Log in with your new password.", "success");
+      finishPasswordReset();
     } catch (_) {
       error.textContent = "Network error. Check your connection and try again.";
     } finally {
       button.disabled = false;
-      button.textContent = label;
+      if (forgotStep === 2) button.textContent = "Reset password";
     }
   });
+}
+
+function forgotOtpFieldsShown() {
+  return !$("forgotOtpFields").hidden;
 }
 
 function allergenList() {
@@ -324,24 +425,12 @@ function bindAuth() {
       if (!Number.isFinite(budget) || budget < 1 || budget > 100000) {
         error.textContent = "Budget must be between ₹1 and ₹1,00,000."; $("budget").focus(); return;
       }
-      const question = $("securityQuestion").value;
-      const answer = $("securityAnswer").value.trim();
-      if (!question) {
-        error.textContent = "Choose a recovery question so you can reset your password without OTP.";
-        $("securityQuestion").focus(); return;
-      }
-      if (answer.length < 2) {
-        error.textContent = "Enter a recovery answer (at least 2 characters).";
-        $("securityAnswer").focus(); return;
-      }
       Object.assign(body, {
         city: $("city").value,
         diet: dietInput ? dietInput.value : "veg",
         address: $("address").value.trim(),
         budget,
         allergens: allergenList(),
-        security_question: question,
-        security_answer: answer,
       });
     }
 
@@ -372,8 +461,8 @@ function bindAuth() {
 
 // ---------- app shell ----------
 function showAuth() {
+  closePanel();
   closeProfileEdit();
-  closeRecoveryEdit();
   setAuthMode("login");
   $("app").hidden = true;
   $("authView").hidden = false;
@@ -418,7 +507,6 @@ async function show() {
     $("app").hidden = false;
     $("userChip").hidden = false;
     renderProfile(profile);
-    renderRecovery();
     showCart(cart);
     showFavorites(favData);
     renderInsights(insightsData);
@@ -552,68 +640,62 @@ function bindProfile() {
   });
 }
 
-// ---------- password recovery setup (for existing / signed-in users) ----------
-function renderRecovery() {
-  const has = Boolean(profile && profile.has_recovery_question);
-  $("recoveryBadge").hidden = !has;
-  $("recoveryStatus").textContent = has
-    ? "✓ Recovery question set. Use “Forgot password?” on the log-in screen if you ever forget your password."
-    : "Not set yet — add a question and answer so you can reset your password without OTP or email.";
-  $("recoveryEditBtn").textContent = has ? "Change recovery question" : "Set recovery question";
+// ---------- bottom app tabs + slide-up sheets (one panel open at a time) ----------
+let openPanelName = null;
+
+function panelFor(name) {
+  return $(`panel${String(name || "").charAt(0).toUpperCase()}${String(name || "").slice(1)}`);
 }
 
-function closeRecoveryEdit() {
-  const form = $("recoveryForm");
-  if (!form) return;
-  form.hidden = true;
-  form.reset();
-  $("rcError").textContent = "";
-  $("recoveryEditBtn").hidden = false;
+function tabFor(name) {
+  return document.querySelector(`.app-tab[data-panel="${name}"]`);
 }
 
-function openRecoveryEdit() {
-  $("recoveryForm").hidden = false;
-  $("recoveryEditBtn").hidden = true;
-  $("rcError").textContent = "";
-  $("rcQuestion").value = "";
-  $("rcAnswer").value = "";
-  $("rcPassword").value = "";
-  $("rcQuestion").focus();
+function closePanel() {
+  if (!openPanelName) return;
+  const panel = panelFor(openPanelName);
+  const tab = tabFor(openPanelName);
+  if (panel) panel.hidden = true;
+  if (tab) {
+    tab.setAttribute("aria-expanded", "false");
+    tab.setAttribute("aria-selected", "false");
+  }
+  openPanelName = null;
+  const backdrop = $("sheetBackdrop");
+  if (backdrop) backdrop.hidden = true;
 }
 
-function bindRecovery() {
-  $("recoveryEditBtn").addEventListener("click", openRecoveryEdit);
-  $("rcCancelBtn").addEventListener("click", closeRecoveryEdit);
-  $("recoveryForm").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const error = $("rcError");
-    error.textContent = "";
-    const question = $("rcQuestion").value;
-    const answer = $("rcAnswer").value.trim();
-    const password = $("rcPassword").value;
-    if (!question) { error.textContent = "Choose a recovery question."; $("rcQuestion").focus(); return; }
-    if (answer.length < 2) { error.textContent = "Recovery answer must be at least 2 characters."; $("rcAnswer").focus(); return; }
-    if (!password) { error.textContent = "Enter your current password to confirm."; $("rcPassword").focus(); return; }
-    const button = $("rcSaveBtn");
-    if (button.disabled) return;
-    button.disabled = true;
-    const label = button.textContent;
-    button.textContent = "Saving…";
-    try {
-      const response = await api("/api/security/question", { password, question, answer });
-      const data = await response.json().catch(() => ({}));
-      if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
-      if (!response.ok) { error.textContent = data.error || "Could not save your recovery question."; return; }
-      profile = { ...profile, has_recovery_question: true };
-      renderRecovery();
-      closeRecoveryEdit();
-      toast("Recovery question saved. You can now reset your password without OTP.", "success");
-    } catch (_) {
-      error.textContent = "Network error while saving your recovery question.";
-    } finally {
-      button.disabled = false;
-      button.textContent = label;
-    }
+function showPanel(name) {
+  const panel = panelFor(name);
+  const tab = tabFor(name);
+  if (!panel || !tab) return;
+  closePanel();
+  openPanelName = name;
+  panel.hidden = false;
+  tab.setAttribute("aria-expanded", "true");
+  tab.setAttribute("aria-selected", "true");
+  $("sheetBackdrop").hidden = false;
+  const body = panel.querySelector(".sheet-body");
+  if (body) body.scrollTop = 0;
+  const focusTarget = panel.querySelector(".sheet-body button, .sheet-body input, .sheet-body select");
+  if (focusTarget) focusTarget.focus({ preventScroll: true });
+}
+
+function togglePanel(name) {
+  if (openPanelName === name) closePanel();
+  else showPanel(name);
+}
+
+function bindAppPanels() {
+  document.querySelectorAll(".app-tab").forEach((tab) => {
+    tab.addEventListener("click", () => togglePanel(tab.dataset.panel));
+  });
+  $("sheetBackdrop").addEventListener("click", closePanel);
+  document.querySelectorAll("[data-close-panel]").forEach((button) => {
+    button.addEventListener("click", closePanel);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && openPanelName) closePanel();
   });
 }
 
@@ -867,6 +949,8 @@ function bindFilters() {
       if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
       if (!response.ok) { toast(data.error || "Could not apply filters.", "error"); return; }
       renderFilterBubble(data);
+      closePanel();
+      scrollChat();
     } catch (_) {
       toast("Network error while filtering dishes.", "error");
     }
@@ -879,7 +963,8 @@ function showCart(cart) {
   body.textContent = "";
   const items = (cart && cart.items) || [];
   const count = items.reduce((sum, i) => sum + i.quantity, 0);
-  $("cartCount").textContent = count ? `${count} item${count > 1 ? "s" : ""}` : "0 items";
+  $("cartCount").hidden = !count;
+  $("cartCount").textContent = count > 9 ? "9+" : String(count);
   const restaurant = cart && cart.restaurant_name;
   $("cartRestaurant").hidden = !restaurant;
   $("cartRestaurant").textContent = restaurant ? `From ${restaurant}` : "";
@@ -1516,29 +1601,9 @@ function renderGroup(g) {
 async function initGroupView() {
   const id = (groupState && groupState.group_id) || groupIdFromPath();
   if (id) {
-    openSidebarMenu("menuGroup");
+    showPanel("group");
     await loadGroup(id, true);
   } else resetGroupView();
-}
-
-// ---------- sidebar app menu (one section open at a time) ----------
-function openSidebarMenu(id) {
-  const menu = $(id);
-  if (!menu || menu.open) return;
-  document.querySelectorAll(".side-menu").forEach((other) => {
-    if (other !== menu && other.open) other.open = false;
-  });
-  menu.open = true;
-}
-
-function bindSidebarMenus() {
-  const menus = Array.from(document.querySelectorAll(".side-menu"));
-  menus.forEach((menu) => {
-    menu.addEventListener("toggle", () => {
-      if (!menu.open) return;
-      menus.forEach((other) => { if (other !== menu && other.open) other.open = false; });
-    });
-  });
 }
 
 function tickGroupTimer() {
@@ -1775,7 +1840,7 @@ function startChat() {
   addBotMessage(
     `Hi ${name}! 👋 I'm Genie, your food concierge.\n\n` +
     `Tell me what you're craving — a dish, cuisine, budget or mood — and I'll find safe picks for your ${diet} profile${allergenNote}. ` +
-    `Try a suggested pick or quick filter in the sidebar, or ask something like **"spicy veg dinner under ₹350"**. I'll always show a preview before placing an order.`
+    `Try a suggested pick or quick filter in the Picks tab, or ask something like **"spicy veg dinner under ₹350"**. I'll always show a preview before placing an order.`
   );
 }
 
@@ -1853,10 +1918,12 @@ function bindChat() {
   $("suggestions").addEventListener("click", (event) => {
     const button = event.target.closest("[data-prompt]");
     if (!button) return;
+    closePanel();
     sendMessage(button.dataset.prompt || button.textContent);
   });
 
   $("reviewBtn").addEventListener("click", () => {
+    closePanel();
     sendMessage("Review my cart and show the order preview.");
     $("message").focus();
   });
@@ -1930,8 +1997,7 @@ function init() {
   bindOrders();
   bindLocation();
   bindProfile();
-  bindRecovery();
-  bindSidebarMenus();
+  bindAppPanels();
   bindFilters();
   bindGroup();
   bindSpeech();

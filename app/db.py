@@ -37,8 +37,11 @@ CREATE TABLE IF NOT EXISTS favorites(user_id INT, dish_id TEXT, created_at REAL,
   PRIMARY KEY(user_id, dish_id));
 CREATE TABLE IF NOT EXISTS order_ratings(order_id INT PRIMARY KEY, user_id INT, stars INT,
   note TEXT, created_at REAL);
-CREATE TABLE IF NOT EXISTS password_recovery(user_id INT PRIMARY KEY, question TEXT,
-  answer_hash TEXT, failures INT DEFAULT 0, locked_until REAL);
+CREATE TABLE IF NOT EXISTS password_reset(id TEXT PRIMARY KEY, user_id INT, email TEXT,
+  code_hash TEXT, created_at REAL, expires_at REAL, resend_at REAL, attempts INT DEFAULT 0,
+  used INT DEFAULT 0);
+CREATE TABLE IF NOT EXISTS password_reset_guard(user_id INT PRIMARY KEY, failures INT DEFAULT 0,
+  locked_until REAL);
 """
 
 PG_SCHEMA = """
@@ -66,8 +69,11 @@ CREATE TABLE IF NOT EXISTS favorites(user_id INT, dish_id TEXT, created_at DOUBL
   PRIMARY KEY(user_id, dish_id));
 CREATE TABLE IF NOT EXISTS order_ratings(order_id INT PRIMARY KEY, user_id INT, stars INT,
   note TEXT, created_at DOUBLE PRECISION);
-CREATE TABLE IF NOT EXISTS password_recovery(user_id INT PRIMARY KEY, question TEXT,
-  answer_hash TEXT, failures INT DEFAULT 0, locked_until DOUBLE PRECISION);
+CREATE TABLE IF NOT EXISTS password_reset(id TEXT PRIMARY KEY, user_id INT, email TEXT,
+  code_hash TEXT, created_at DOUBLE PRECISION, expires_at DOUBLE PRECISION,
+  resend_at DOUBLE PRECISION, attempts INT DEFAULT 0, used INT DEFAULT 0);
+CREATE TABLE IF NOT EXISTS password_reset_guard(user_id INT PRIMARY KEY, failures INT DEFAULT 0,
+  locked_until DOUBLE PRECISION);
 """
 
 if IS_POSTGRES:

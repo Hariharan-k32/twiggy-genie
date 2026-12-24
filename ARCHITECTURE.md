@@ -65,8 +65,8 @@
 - **Favourites (feature 8):** a `favorites(user_id, dish_id)` table. Adding re-checks the dish
   through `_blocked` (only currently safe dishes can be saved); listing re-checks each saved dish
   against the current profile and reports `available` plus a reason, so stricter profile edits
-  flag favourites instead of silently breaking them. Owner-scoped; adding from the sidebar goes
-  through the normal cart guard.
+  flag favourites instead of silently breaking them. Owner-scoped; adding from the Saved sheet
+  goes through the normal cart guard.
 - **Order ratings (feature 9):** `order_ratings(order_id, user_id, stars, note, created_at)`.
   `POST /api/orders/{id}/rating` uses `track_order` for ownership, requires `DELIVERED` (so
   cancelled or in-progress orders are rejected), validates whole stars 1–5 and collapses/limits
@@ -75,30 +75,36 @@
   `track_order` MCP output is unchanged.
 - **Spending insights (feature 10):** `GET /api/insights` aggregates only the user's own
   non-cancelled orders: IST this-month and last-30-day totals, all-time total/count/average, top
-  dish by quantity and top restaurant by spend. No LLM call; sidebar refreshes after order and
-  cancel events.
+  dish by quantity and top restaurant by spend. No LLM call; the Account sheet refreshes after
+  order and cancel events.
 - **Editable profile (feature 11):** `POST /api/profile` accepts only `diet`, `allergens` and
   `budget` (same rules as signup); `city`, `address`, coordinates and email are rejected by an
   allowlist. Updates run inside the lock, delete any cart lines that became unsafe and clear
   pending confirmations, returning `removed_from_cart`. City changes remain exclusive to the
   browser geolocation endpoint.
-- **Password-only auth:** signup and login return a normal bearer token directly. OTP codes,
-  email sending and demo UPI payments were removed, along with their routes, tables and env
-  variables; `/api/eval/token` and all 8 MCP tools need no account or payment.
-- **Forgot password without OTP:** `password_recovery(user_id, question, answer_hash, failures,
-  locked_until)` stores a fixed-list security question and a salted scrypt hash of the normalised
-  answer. Signup captures it (optional at the API level for eval/test accounts, required in the
-  signup UI); `POST /api/security/question` sets/changes it from a signed-in session and requires
-  the current password. `POST /api/forgot/question` returns the question for an email;
-  `POST /api/forgot/reset` verifies the answer, re-hashes the new password, resets the counters
-  and deletes all of the user's tokens so every old session is signed out. Five wrong answers
-  lock recovery for 15 minutes. No OTP, email sender or external service is involved.
-- **Chat layout and app-style sidebar:** the chat card contains only the header, scrollable
-  messages, composer and footer, so it fills the viewport height. The sidebar is an app-style
-  account header plus a card of collapsible `<details>` menu rows (cart, orders, favourites,
-  group order, quick filters & picks, spending, location, password recovery). Clicking a row
-  opens it like a mobile app menu and closes the others; quick filters and suggested food cards
-  live inside their own menu row and add their results to the chat.
+- **Password-only auth:** signup and login return a normal bearer token directly. Demo UPI
+  payments were removed along with their routes, tables and env variables; `/api/eval/token` and
+  all 8 MCP tools need no account or payment.
+- **Login-page password reset:** `password_reset(id, user_id, email, code_hash, created_at,
+  expires_at, resend_at, attempts, used)` and `password_reset_guard(user_id, failures,
+  locked_until)`. `POST /api/forgot/start` accepts an email; when an HTTPS email provider
+  (`RESET_HOOK_URL`, Resend, Brevo or SMTP) is configured in `app/reset_email.py`, it sends a
+  6-digit code and returns `method: "email_otp"` with a challenge id and masked address. Codes are
+  stored only as keyed HMAC hashes, expire in 5 minutes, are single-use, allow 5 wrong attempts
+  and resend after a 60-second cool-down (`POST /api/forgot/resend`). When no email provider is
+  configured (or delivery fails), start returns `method: "account_details"` and
+  `POST /api/forgot/reset` verifies the delivery address saved at signup (normalised, constant-
+  time compare); 5 wrong attempts lock reset for 15 minutes. Unknown emails get the same start
+  response as known ones. A successful reset re-hashes the new password and deletes all of the
+  user's tokens so every old session is signed out. No recovery question or PIN is set up in
+  advance.
+- **Chat layout and bottom app tabs:** the chat card contains only the header, scrollable
+  messages, composer and footer, and spans the full content column above a fixed, app-style
+  bottom nav bar (Picks, Cart, Orders, Saved, Group, Account) with count badges. Tapping a button
+  opens a slide-up sheet over a backdrop; only one sheet is open at a time, and backdrop click,
+  the close button or Escape dismisses it. Quick filters and suggested food cards live in the
+  Picks sheet and add their results to the chat; profile editing, spending and location live in
+  the Account sheet; the group deep link `/g/<id>` opens the Group sheet directly.
 - **Remote evals:** `evals/run.py` can run the same 40 intents over the public HTTP API
   (`EVAL_BASE_URL`) without local app keys or DB; in that mode the high-value second confirmation
   is judged from the server-side cart total. README records the real run results.
@@ -114,9 +120,11 @@
   (browser location updates lat/lng when the user opts in).
 - Group panels refresh by polling every 12 seconds (no websocket/SSE for group state), and
   expired/confirmed group rows are kept for history rather than deleted.
-- Password-only accounts have no email verification or logout-everywhere button; passwords and
-  recovery answers are stored as salted scrypt hashes and tokens are stored hashed. Forgot
-  password relies on the recovery question the user set at signup or in the sidebar; accounts
-  created before that feature must log in once to set a question.
+- Password-only accounts have no email verification or logout-everywhere button; passwords are
+  stored as salted scrypt hashes and tokens are stored hashed. Password reset emails a 6-digit
+  code only when an email provider is configured; otherwise it relies on the delivery address
+  saved at signup (accounts with no saved address cannot use that fallback). `RESET_CODE_KEY`
+  should be set in production so unused code hashes survive restarts (the built-in ephemeral
+  key only invalidates them).
 - Favourites are stored as dish ids only; they never place orders or reserve stock. Bill split
   shares are informational and no payment is collected anywhere in the app.

@@ -1,5 +1,6 @@
-"""Tests for forgot-password without OTP: hashed security-question recovery, lockout,
-session invalidation, and the chat/quick-filter layout separation."""
+"""Tests for login-page password reset: emailed 6-digit OTP when configured,
+saved delivery-address fallback otherwise, lockouts, session invalidation,
+and the bottom app-tab / slide-up sheet UI."""
 import os
 import time
 from pathlib import Path
@@ -8,29 +9,29 @@ os.environ.setdefault("DB_PATH", ":memory:")
 
 from starlette.testclient import TestClient
 
-from app import auth, db, server
+from app import auth, db, reset_email, server
 
 ROOT = Path(__file__).resolve().parent.parent
 db.init()
 client = TestClient(server.app)
 PROFILE = {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500}
-_seq = iter(range(1, 500))
+_seq = iter(range(1, 2000))
+_EMAIL_PROVIDER_ENV = ("RESET_HOOK_URL", "RESET_HOOK_TOKEN", "RESEND_API_KEY", "BREVO_API_KEY",
+                       "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "MAIL_FROM",
+                       "RESET_CODE_KEY")
 
 
 def headers():
     n = next(_seq)
-    return {"X-Forwarded-For": f"10.99.{n // 250}.{n % 250 + 1}"}
+    return {"X-Forwarded-For": f"10.77.{n // 250}.{n % 250 + 1}"}
 
 
 def unique_email(tag="rp"):
     return f"{tag}{next(_seq)}@example.com"
 
 
-def signup(email, password="correct-horse-1", question="pet", answer="Fluffy", **extra):
-    body = {"email": email, "password": password, **PROFILE, "address": "3 Test Lane", **extra}
-    if question is not None:
-        body["security_question"] = question
-        body["security_answer"] = answer
+def signup(email, password="correct-horse-1", address="3 Test Lane", **extra):
+    body = {"email": email, "password": password, **PROFILE, "address": address, **extra}
     return client.post("/api/signup", headers=headers(), json=body)
 
 
@@ -38,165 +39,259 @@ def login(email, password):
     return client.post("/api/login", headers=headers(), json={"email": email, "password": password})
 
 
-def forgot_question(email):
-    return client.post("/api/forgot/question", headers=headers(), json={"email": email})
+def forgot_start(email):
+    return client.post("/api/forgot/start", headers=headers(), json={"email": email})
 
 
-def forgot_reset(email, answer, new_password):
-    return client.post("/api/forgot/reset", headers=headers(),
-                       json={"email": email, "answer": answer, "new_password": new_password})
+def forgot_resend(challenge_id):
+    return client.post("/api/forgot/resend", headers=headers(), json={"challenge_id": challenge_id})
 
 
-# ---------- signup + recovery-question status ----------
-def test_signup_with_and_without_recovery_question_and_validation():
+def forgot_reset(body):
+    return client.post("/api/forgot/reset", headers=headers(), json=body)
+
+
+def clear_email_env(monkeypatch):
+    for name in _EMAIL_PROVIDER_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
+def fake_email(monkeypatch):
+    sent = []
+    monkeypatch.setattr(auth.reset_email, "is_configured", lambda: True)
+    monkeypatch.setattr(auth.reset_email, "send_reset_code", lambda to, code: sent.append((to, code)))
+    return sent
+
+
+def me(token):
+    return client.get("/api/me", headers={"Authorization": f"Bearer {token}"})
+
+
+# ---------- signup + removed recovery-question endpoints ----------
+def test_signup_is_password_only_and_old_recovery_routes_are_gone():
     email = unique_email()
-    created = signup(email, answer="  Fluffy  ")
+    created = signup(email, security_question="pet", security_answer="Fluffy")
     assert created.status_code == 200, created.text
-    token = created.json()["token"]
-    h = {"Authorization": f"Bearer {token}"}
-    me = client.get("/api/me", headers=h).json()
-    assert me["has_recovery_question"] is True
-    # The answer is stored only as a salted hash, never in plain text.
-    rec = db.one("SELECT question, answer_hash FROM password_recovery r JOIN users u ON u.id=r.user_id "
-                 "WHERE u.email=?", email)
-    assert rec["question"] == "pet"
-    assert "fluffy" not in rec["answer_hash"].lower()
-    assert "$" in rec["answer_hash"]
+    assert set(created.json()) == {"token"}
+    profile = me(created.json()["token"]).json()
+    assert "has_recovery_question" not in profile
+    assert profile["email"] == email
 
-    plain = unique_email()
-    plain_created = signup(plain, question=None)
-    assert plain_created.status_code == 200
-    plain_me = client.get("/api/me", headers={
-        "Authorization": f"Bearer {plain_created.json()['token']}"}).json()
-    assert plain_me["has_recovery_question"] is False
-
-    # Partial or invalid recovery fields reject the whole signup (no half-created account).
-    for question, answer in (("pet", ""), ("pet", "x"), ("unknown_q", "Fluffy"), (None, "Fluffy")):
-        email = unique_email("rpbad")
-        body = {"email": email, "password": "correct-horse-1", **PROFILE}
-        if question is not None:
-            body["security_question"] = question
-        body["security_answer"] = answer
-        response = client.post("/api/signup", headers=headers(), json=body)
-        assert response.status_code == 400, (question, answer, response.text)
-        assert db.one("SELECT 1 FROM users WHERE email=?", email) is None
+    for path in ("/api/forgot/question", "/api/security/question"):
+        assert client.post(path, headers=headers(), json={"email": email}).status_code in (404, 405), path
 
 
-# ---------- set / change recovery question from a signed-in session ----------
-def test_set_recovery_question_requires_login_and_current_password():
+# ---------- address-verification fallback (no email provider configured) ----------
+def test_start_reset_falls_back_to_address_without_leaking_accounts(monkeypatch):
+    clear_email_env(monkeypatch)
     email = unique_email()
-    token = signup(email, question=None).json()["token"]
-    h = {"Authorization": f"Bearer {token}"}
+    assert signup(email, address="Flat 4, Lake View Road").status_code == 200
 
-    assert client.post("/api/security/question", headers=headers(),
-                       json={"password": "correct-horse-1", "question": "pet", "answer": "Rex"}
-                       ).status_code == 401
-    wrong_pw = client.post("/api/security/question", headers=h,
-                           json={"password": "wrong-password", "question": "pet", "answer": "Rex"})
-    assert wrong_pw.status_code == 400 and "current password" in wrong_pw.json()["error"]
-    assert client.post("/api/security/question", headers=h,
-                       json={"password": "correct-horse-1", "question": "nope", "answer": "Rex"}
-                       ).status_code == 400
-    assert client.post("/api/security/question", headers=h,
-                       json={"password": "correct-horse-1", "question": "pet", "answer": "x"}
-                       ).status_code == 400
-    assert client.get("/api/me", headers=h).json()["has_recovery_question"] is False
-    # Forgot flow says there is no question yet.
-    missing = forgot_question(email)
-    assert missing.status_code == 400 and "no recovery question" in missing.json()["error"]
+    known = forgot_start(email.upper())
+    assert known.status_code == 200, known.text
+    assert known.json()["method"] == "account_details"
+    assert "delivery address" in known.json()["message"].lower()
+    assert "challenge_id" not in known.json()
 
-    saved = client.post("/api/security/question", headers=h,
-                        json={"password": "correct-horse-1", "question": "birth_city", "answer": "Madurai"})
-    assert saved.status_code == 200, saved.text
-    assert saved.json()["question"] == "birth_city"
-    assert "city" in saved.json()["question_text"].lower()
-    assert client.get("/api/me", headers=h).json()["has_recovery_question"] is True
+    # Unknown emails get the same response (no account enumeration).
+    unknown = forgot_start(unique_email("ghost"))
+    assert unknown.status_code == 200
+    assert unknown.json() == known.json()
 
-    # Changing question later still requires the current password and replaces the old answer.
-    assert forgot_question(email).json()["question"] == "birth_city"
-    changed = client.post("/api/security/question", headers=h,
-                          json={"password": "correct-horse-1", "question": "first_car", "answer": "Maruti 800"})
-    assert changed.status_code == 200
-    asked = forgot_question(email)
-    assert asked.status_code == 200 and asked.json()["question"] == "first_car"
-    assert "first car" in asked.json()["question_text"].lower()
-    assert forgot_reset(email, "Madurai", "new-password-1").status_code == 400
-    assert forgot_reset(email, "maruti   800", "new-password-1").status_code == 200
+    for bad in ("", "not-an-email", "a@", 123):
+        assert forgot_start(bad).status_code == 400, bad
+    assert client.post("/api/forgot/start", headers=headers(), content="[]").status_code == 400
 
 
-# ---------- forgot password flow ----------
-def test_forgot_question_validation_and_unknown_account():
-    assert forgot_question(unique_email("nobody")).status_code == 404
-    bad = client.post("/api/forgot/question", headers=headers(), json={"email": "not-an-email"})
-    assert bad.status_code == 400
-    assert client.post("/api/forgot/question", headers=headers(), content="[]").status_code == 400
-
+def test_address_reset_normalises_address_signs_out_sessions_and_validates(monkeypatch):
+    clear_email_env(monkeypatch)
     email = unique_email()
-    signup(email, question="favourite_food", answer="Dosa")
-    asked = forgot_question(email.upper())
-    assert asked.status_code == 200, asked.text
-    assert asked.json() == {"question": "favourite_food", "question_text": "What is your favourite food?"}
+    first = signup(email, address="Flat 4, Lake View Road").json()["token"]
+    second = login(email, "correct-horse-1").json()["token"]
 
+    for body in (
+        {"email": email, "address": "Flat 4, Lake View Road", "new_password": "short"},
+        {"email": email, "address": "", "new_password": "brand-new-pass-2"},
+        {"email": email, "address": "Flat 4, Lake View Road"},
+    ):
+        response = forgot_reset(body)
+        assert response.status_code == 400, body
 
-def test_reset_password_with_hashed_answer_normalises_and_signs_out_all_sessions():
-    email = unique_email()
-    first = signup(email, answer="My First   Pet").json()["token"]
-    second_token = login(email, "correct-horse-1").json()["token"]
-    assert first and second_token
+    # Wrong address gets a generic error and does not sign sessions out.
+    for wrong in ("Flat 5, Lake View Road", "Somewhere else"):
+        response = forgot_reset({"email": email, "address": wrong, "new_password": "brand-new-pass-2"})
+        assert response.status_code == 400
+        assert "could not verify" in response.json()["error"].lower()
+    assert me(second).status_code == 200
 
-    for new_password, answer in (("short", "My First Pet"), ("new-password-1", "wrong"),
-                                 ("new-password-1", "")):
-        response = forgot_reset(email, answer, new_password)
-        assert response.status_code == 400, (new_password, answer)
-
-    # Still logged in after failed attempts.
-    assert client.get("/api/me", headers={"Authorization": f"Bearer {second_token}"}).status_code == 200
-
-    reset = forgot_reset(email, "  my first pet  ", "brand-new-pass-2")
+    # Punctuation and spacing are normalised before comparing.
+    reset = forgot_reset({"email": email.upper(),
+                          "address": "  flat 4   LAKE view-road ",
+                          "new_password": "brand-new-pass-2"})
     assert reset.status_code == 200 and reset.json() == {"ok": True}
-
-    # Every old session was signed out and the old password no longer works.
-    for old in (first, second_token):
-        assert client.get("/api/me", headers={"Authorization": f"Bearer {old}"}).status_code == 401
+    for old in (first, second):
+        assert me(old).status_code == 401
     assert login(email, "correct-horse-1").status_code == 400
     fresh = login(email, "brand-new-pass-2")
-    assert fresh.status_code == 200 and fresh.json()["token"]
-    assert client.get("/api/me", headers={
-        "Authorization": f"Bearer {fresh.json()['token']}"}).status_code == 200
+    assert fresh.status_code == 200 and me(fresh.json()["token"]).status_code == 200
 
-    # The same recovery answer still works for a later reset (answer is not consumed).
-    assert forgot_reset(email, "MY FIRST PET", "another-pass-3").status_code == 200
-    assert login(email, "brand-new-pass-2").status_code == 400
-    assert login(email, "another-pass-3").status_code == 200
+    # Unknown accounts cannot be reset either.
+    unknown = forgot_reset({"email": unique_email("nobody"), "address": "3 Test Lane",
+                            "new_password": "brand-new-pass-2"})
+    assert unknown.status_code == 400 and "could not verify" in unknown.json()["error"].lower()
 
 
-def test_reset_locks_after_five_wrong_answers_until_lock_expires():
+def test_address_reset_locks_after_five_wrong_attempts_until_lock_expires(monkeypatch):
+    clear_email_env(monkeypatch)
     email = unique_email()
-    signup(email, question="childhood_nickname", answer="Chintu")
-    for _ in range(auth.RESET_MAX_FAILURES):
-        response = forgot_reset(email, "nope", "new-password-1")
-        assert response.status_code == 400 and "incorrect answer" in response.json()["error"]
+    assert signup(email, address="9 MG Road").status_code == 200
+    for attempt in range(auth.RESET_MAX_FAILURES):
+        response = forgot_reset({"email": email, "address": "wrong street",
+                                 "new_password": "new-password-1"})
+        assert response.status_code == (429 if attempt == auth.RESET_MAX_FAILURES - 1 else 400)
 
-    # Even the right answer is refused while locked.
-    locked = forgot_reset(email, "Chintu", "new-password-1")
-    assert locked.status_code == 400 and "too many" in locked.json()["error"].lower()
+    locked = forgot_reset({"email": email, "address": "9 MG Road", "new_password": "new-password-1"})
+    assert locked.status_code == 429
+    assert "too many" in locked.json()["error"].lower()
+    assert int(locked.headers.get("retry-after", "0")) > 0
     assert login(email, "correct-horse-1").status_code == 200
-    rec = db.one("SELECT failures, locked_until FROM password_recovery r JOIN users u ON u.id=r.user_id "
-                 "WHERE u.email=?", email)
-    assert rec["failures"] >= auth.RESET_MAX_FAILURES and rec["locked_until"] > time.time()
 
-    # After the lock window passes, the correct answer succeeds and clears the counters.
-    db.run("UPDATE password_recovery SET locked_until=? WHERE user_id=(SELECT id FROM users WHERE email=?)",
+    row = db.one("SELECT failures, locked_until FROM password_reset_guard g JOIN users u ON u.id=g.user_id "
+                 "WHERE u.email=?", email)
+    assert row["failures"] >= auth.RESET_MAX_FAILURES and row["locked_until"] > time.time()
+
+    db.run("UPDATE password_reset_guard SET locked_until=? WHERE user_id=(SELECT id FROM users WHERE email=?)",
            time.time() - 1, email)
-    ok = forgot_reset(email, "chintu", "new-password-1")
+    ok = forgot_reset({"email": email, "address": "9 MG Road", "new_password": "new-password-1"})
     assert ok.status_code == 200
-    rec = db.one("SELECT failures, locked_until FROM password_recovery r JOIN users u ON u.id=r.user_id "
-                 "WHERE u.email=?", email)
-    assert rec["failures"] == 0 and not rec["locked_until"]
+    assert db.one("SELECT failures, locked_until FROM password_reset_guard g JOIN users u ON u.id=g.user_id "
+                  "WHERE u.email=?", email) is None
+    assert login(email, "new-password-1").status_code == 200
 
 
-# ---------- UI: forgot-password form, recovery setup card, chat/filter separation ----------
-def test_ui_separates_chat_from_quick_filters_and_has_no_otp_fields():
+# ---------- emailed 6-digit OTP path (when an HTTPS email provider is configured) ----------
+def test_email_otp_reset_flow_hashes_codes_limits_attempts_and_signs_out(monkeypatch):
+    sent = fake_email(monkeypatch)
+    email = unique_email()
+    first = signup(email).json()["token"]
+    second = login(email, "correct-horse-1").json()["token"]
+
+    started = forgot_start(email.upper())
+    assert started.status_code == 200, started.text
+    data = started.json()
+    assert data["method"] == "email_otp"
+    assert data["challenge_id"].startswith("pr_")
+    assert data["email"].startswith(email[:2]) and "***@" in data["email"]
+    assert data["resend_after_seconds"] == auth.RESET_RESEND_SECONDS
+    assert len(sent) == 1 and sent[0][0] == email
+    code = sent[0][1]
+    assert len(code) == 6 and code.isdigit()
+
+    row = db.one("SELECT code_hash, attempts, used FROM password_reset WHERE id=?", data["challenge_id"])
+    assert row["code_hash"] != code and code not in row["code_hash"]
+    assert len(row["code_hash"]) == 64
+
+    challenge = data["challenge_id"]
+    for _ in range(auth.RESET_MAX_ATTEMPTS - 1):
+        wrong = "000000" if code != "000000" else "111111"
+        response = forgot_reset({"challenge_id": challenge, "code": wrong,
+                                 "new_password": "brand-new-pass-2"})
+        assert response.status_code == 400 and "attempt" in response.json()["error"].lower()
+    final_wrong = forgot_reset({"challenge_id": challenge, "code": "999999",
+                                "new_password": "brand-new-pass-2"})
+    assert final_wrong.status_code in (400, 429)
+    blocked = forgot_reset({"challenge_id": challenge, "code": code,
+                            "new_password": "brand-new-pass-2"})
+    assert blocked.status_code == 429
+    assert me(second).status_code == 200
+
+    # Request a fresh code: the old challenge is invalidated and a new one works.
+    restarted = forgot_start(email)
+    assert restarted.status_code == 200
+    new_challenge = restarted.json()["challenge_id"]
+    assert new_challenge != challenge and len(sent) == 2
+    new_code = sent[1][1]
+    stale = forgot_reset({"challenge_id": challenge, "code": code,
+                          "new_password": "brand-new-pass-2"})
+    assert stale.status_code == 400
+
+    bad_format = forgot_reset({"challenge_id": new_challenge, "code": "12ab",
+                               "new_password": "brand-new-pass-2"})
+    assert bad_format.status_code == 400
+    short = forgot_reset({"challenge_id": new_challenge, "code": new_code, "new_password": "short"})
+    assert short.status_code == 400
+
+    done = forgot_reset({"challenge_id": new_challenge, "code": new_code,
+                         "new_password": "brand-new-pass-2"})
+    assert done.status_code == 200 and done.json() == {"ok": True}
+    for old in (first, second):
+        assert me(old).status_code == 401
+    assert login(email, "correct-horse-1").status_code == 400
+    fresh = login(email, "brand-new-pass-2")
+    assert fresh.status_code == 200 and me(fresh.json()["token"]).status_code == 200
+
+    # Codes are single-use.
+    replay = forgot_reset({"challenge_id": new_challenge, "code": new_code,
+                           "new_password": "another-pass-3"})
+    assert replay.status_code == 400
+
+
+def test_email_otp_resend_cooldown_and_expiry(monkeypatch):
+    sent = fake_email(monkeypatch)
+    email = unique_email()
+    assert signup(email).status_code == 200
+    first = forgot_start(email).json()
+    challenge = first["challenge_id"]
+
+    too_soon = forgot_resend(challenge)
+    assert too_soon.status_code == 429
+    assert int(too_soon.headers.get("retry-after", "0")) > 0
+    assert "wait" in too_soon.json()["error"].lower()
+    assert len(sent) == 1
+
+    db.run("UPDATE password_reset SET resend_at=? WHERE id=?", time.time() - 1, challenge)
+    resent = forgot_resend(challenge)
+    assert resent.status_code == 200 and resent.json()["ok"] is True
+    assert len(sent) == 2
+    new_code = sent[1][1]
+
+    # A wrong format during verification does not consume attempts; expired code is refused.
+    db.run("UPDATE password_reset SET expires_at=? WHERE id=?", time.time() - 1, challenge)
+    expired = forgot_reset({"challenge_id": challenge, "code": new_code, "new_password": "new-password-1"})
+    assert expired.status_code == 400 and "expired" in expired.json()["error"].lower()
+    assert forgot_resend(challenge).status_code == 400
+
+    # Another account is untouched by expired challenges.
+    other = unique_email("other")
+    assert signup(other).status_code == 200
+    first_other = forgot_start(other).json()["challenge_id"]
+    assert forgot_reset({"challenge_id": first_other, "code": sent[-1][1],
+                         "new_password": "new-password-1"}).status_code == 200
+
+
+def test_email_delivery_failure_falls_back_to_address_and_unconfigured_resend_rejected(monkeypatch):
+    monkeypatch.setattr(auth.reset_email, "is_configured", lambda: True)
+
+    def fail(to, code):
+        raise reset_email.EmailError("could not send the reset email; try again later")
+
+    monkeypatch.setattr(auth.reset_email, "send_reset_code", fail)
+    email = unique_email()
+    assert signup(email, address="22 Park Street").status_code == 200
+    started = forgot_start(email)
+    assert started.status_code == 200
+    assert started.json()["method"] == "account_details"
+    assert db.one("SELECT COUNT(*) AS n FROM password_reset WHERE user_id=(SELECT id FROM users "
+                  "WHERE email=?) AND used=0", email)["n"] == 0
+    ok = forgot_reset({"email": email, "address": "22 Park Street", "new_password": "new-password-1"})
+    assert ok.status_code == 200
+
+    clear_email_env(monkeypatch)
+    assert forgot_resend("pr_missing").status_code == 400
+
+
+# ---------- UI: bottom app tabs, slide-up sheets, login-page reset flow ----------
+def test_ui_has_bottom_app_tabs_sheets_and_login_page_reset_without_presets():
     index = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     script = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     css = (ROOT / "web" / "style.css").read_text(encoding="utf-8")
@@ -204,26 +299,43 @@ def test_ui_separates_chat_from_quick_filters_and_has_no_otp_fields():
     chat_start = index.index('<section class="card chat-card"')
     chat_end = index.index("</section>", chat_start)
     chat_html = index[chat_start:chat_end]
-    assert 'id="chat"' in chat_html and 'id="send"' in chat_html
+    assert 'id="chat"' in chat_html and 'id="send"' in chat_html and 'id="message"' in chat_html
     assert "filter-bar" not in chat_html and 'id="filterChips"' not in chat_html
     assert 'id="suggestions"' not in chat_html and 'id="mealLabel"' not in chat_html
 
-    sidebar_start = index.index('<aside class="sidebar"')
-    sidebar_html = index[sidebar_start:]
-    assert 'id="filterChips"' in sidebar_html and 'id="suggestions"' in sidebar_html
-    for needed in ('id="forgotForm"', 'id="forgotLink"', 'id="fpEmail"', 'id="fpAnswer"',
-                   'id="fpPassword"', 'id="forgotQuestion"', 'id="securityQuestion"',
-                   'id="securityAnswer"', 'id="recoveryForm"', 'id="recoveryStatus"'):
+    # App-style bottom buttons below the chat, with panels outside the chat card.
+    tabs_start = index.index('<nav class="app-tabs"')
+    tabs_end = index.index("</nav>", tabs_start)
+    tabs_html = index[tabs_start:tabs_end]
+    for name in ("picks", "cart", "orders", "favorites", "group", "account"):
+        assert f'data-panel="{name}"' in tabs_html and f'aria-controls="panel{name.capitalize()}"' in tabs_html
+        assert f'id="panel{name.capitalize()}"' in index
+    for needed in ('id="cartCount"', 'id="ordersCount"', 'id="favCount"', 'id="groupBadge"',
+                   'id="sheetBackdrop"', 'id="filterChips"', 'id="suggestions"', 'id="mealLabel"',
+                   'id="cart"', 'id="orders"', 'id="favorites"', 'id="groupPanel"',
+                   'id="insights"', 'id="profileForm"', 'id="useLocation"'):
         assert needed in index, needed
-    for needed in ("/api/forgot/question", "/api/forgot/reset", "/api/security/question",
-                   "openForgot", "bindForgot", "renderRecovery", "bindRecovery",
-                   "has_recovery_question", "security_question", "security_answer"):
+    # Old recovery-question setup and accordion sidebar are gone.
+    for gone in ("securityQuestion", "securityAnswer", "recoveryForm", "recoveryStatus",
+                 "side-menu", 'class="sidebar"', "has_recovery_question"):
+        assert gone not in index, gone
+
+    # Login-page reset form supports both emailed code and saved-address verification.
+    for needed in ('id="forgotForm"', 'id="forgotLink"', 'id="forgotStep1"', 'id="forgotStep2"',
+                   'id="fpEmail"', 'id="fpCode"', 'id="fpAddress"', 'id="fpPassword"',
+                   'id="fpConfirm"', 'id="forgotResend"', 'id="forgotMethod"'):
+        assert needed in index, needed
+    assert "salted hash" in index
+    for needed in ("/api/forgot/start", "/api/forgot/resend", "/api/forgot/reset",
+                   "openForgot", "bindForgot", "bindAppPanels", "showPanel", "closePanel",
+                   "togglePanel", "email_otp"):
         assert needed in script, needed
+    for gone in ("/api/forgot/question", "/api/security/question", "security_question",
+                 "security_answer", "has_recovery_question", "openSidebarMenu",
+                 "bindSidebarMenus", "renderRecovery", "bindRecovery"):
+        assert gone not in script, gone
     assert "innerHTML =" not in script and "innerHTML=" not in script
     assert "http://" not in index and "https://" not in index
-    assert ".side-menu" in css and ".forgot-form" in css and ".recovery-body" in css
-    assert "otp-" not in css.lower(), "no otp- classes"
-    # Sidebar is an app-style accordion: most sections are <details> that open on click.
-    assert index.count('<details class="side-menu"') >= 7
-    assert index.count('name="sidebar-menu"') == index.count('<details class="side-menu"')
-    assert "bindSidebarMenus" in script and "openSidebarMenu" in script
+    assert ".app-tabs" in css and ".app-tab " in css and ".sheet-panel" in css and ".app-tab[aria-expanded=\"true\"]" in css
+    assert ".side-menu" not in css and ".recovery-body" not in css and ".signup-recovery" not in css
+    assert ".forgot-form" in css and ".forgot-resend-row" in css and "otp-" not in css.lower()

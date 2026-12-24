@@ -1,24 +1,39 @@
 """Users, passwords and bearer tokens. Only hashes are stored."""
 import hashlib
+import hmac
 import json
+import math
+import os
+import re
 import secrets
 import time
 
-from app import db
+from app import db, reset_email
 from app.rules import DIETS, ShopError, normalise_allergens
 
 TOKEN_TTL = 60 * 60 * 24 * 45
 
-# Fixed recovery questions for password reset without OTP or email.
-QUESTIONS = {
-    "pet": "What was the name of your first pet?",
-    "birth_city": "In which city were you born?",
-    "childhood_nickname": "What was your childhood nickname?",
-    "first_car": "What was the model of your first car?",
-    "favourite_food": "What is your favourite food?",
-}
+# Login-page password reset: an emailed 6-digit code when an HTTPS email provider is
+# configured, otherwise verification against the delivery address saved at signup.
+RESET_TTL = 300
+RESET_RESEND_SECONDS = 60
+RESET_MAX_ATTEMPTS = 5
 RESET_MAX_FAILURES = 5
 RESET_LOCK_SECONDS = 15 * 60
+CODE_PATTERN = re.compile(r"^\d{6}$")
+
+# Used only when RESET_CODE_KEY is unset. Restarting the server then invalidates
+# unused reset codes, which is safe; production may set RESET_CODE_KEY.
+_EPHEMERAL_RESET_KEY = secrets.token_bytes(32)
+
+
+class ResetError(ShopError):
+    """A password reset rule was broken; status_code and retry_after help the API reply."""
+
+    def __init__(self, message: str, status_code: int = 400, retry_after: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after = retry_after
 
 
 def _hash_password(password: str, salt: bytes) -> str:
@@ -81,90 +96,178 @@ def login(email: str, password: str) -> str:
     raise ShopError("wrong email or password")
 
 
-def _normalise_answer(answer) -> str:
-    if not isinstance(answer, str):
-        raise ShopError("answer must be text")
-    text = " ".join(answer.strip().lower().split())
-    if len(text) < 2:
-        raise ShopError("recovery answer must be at least 2 characters")
-    if len(text) > 200:
-        raise ShopError("recovery answer is too long")
-    return text
+# ---------- password reset (login page, no pre-set recovery question) ----------
+def _reset_key() -> bytes:
+    value = os.getenv("RESET_CODE_KEY", "").strip()
+    return value.encode("utf-8") if value else _EPHEMERAL_RESET_KEY
 
 
-def validate_recovery(question, answer) -> tuple[str, str]:
-    key = str(question).strip().lower() if question is not None else ""
-    if key not in QUESTIONS:
-        raise ShopError("choose a valid recovery question")
-    return key, _normalise_answer(answer)
+def hash_reset_code(challenge_id: str, email: str, code: str) -> str:
+    """Keyed hash so the database alone cannot be brute-forced for a 6-digit code."""
+    message = f"reset:{challenge_id}:{email}:{code}".encode("utf-8")
+    return hmac.new(_reset_key(), message, hashlib.sha256).hexdigest()
 
 
-def set_recovery(user_id: int, question, answer) -> dict:
-    """Store (or replace) the user's recovery question. The answer is stored only as a salted hash."""
-    key, normalised = validate_recovery(question, answer)
-    stored = _hash_password(normalised, secrets.token_bytes(16))
-    with db.lock:
-        if db.one("SELECT 1 FROM password_recovery WHERE user_id=?", user_id):
-            db.run("UPDATE password_recovery SET question=?, answer_hash=?, failures=0, locked_until=0 "
-                   "WHERE user_id=?", key, stored, user_id)
-        else:
-            db.run("INSERT INTO password_recovery(user_id,question,answer_hash,failures,locked_until) "
-                   "VALUES(?,?,?,0,0)", user_id, key, stored)
-    return {"ok": True, "question": key, "question_text": QUESTIONS[key]}
+def _new_code() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
 
 
-def update_recovery(user_id: int, password, question, answer) -> dict:
-    """Set or change the recovery question from a logged-in session; requires the current password."""
-    row = db.one("SELECT password FROM users WHERE id=?", user_id)
-    if row is None or not _check_password(password, row["password"]):
-        raise ShopError("current password is incorrect")
-    return set_recovery(user_id, question, answer)
+def _mask_email(email: str) -> str:
+    local, _, domain = email.partition("@")
+    if not domain:
+        return "***"
+    shown = local[:2] if len(local) > 2 else local[:1]
+    return f"{shown}***@{domain}"
 
 
-def has_recovery(user_id: int) -> bool:
-    return db.one("SELECT 1 FROM password_recovery WHERE user_id=?", user_id) is not None
+def _normalise_address(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = "".join(ch if ch.isalnum() else " " for ch in value.lower())
+    return " ".join(text.split())
 
 
-def recovery_question(email: str) -> dict:
-    user = db.one("SELECT id FROM users WHERE email=?", email)
-    if user is None:
-        raise ShopError("account not found")
-    rec = db.one("SELECT question FROM password_recovery WHERE user_id=?", user["id"])
-    if rec is None:
-        raise ShopError("no recovery question is set for this account. Log in and set one under "
-                        "Password recovery, then try again.")
-    question = rec["question"]
-    return {"question": question, "question_text": QUESTIONS.get(question, question)}
-
-
-def reset_password(email: str, answer, new_password) -> dict:
-    """Reset a password after verifying the hashed recovery answer. No OTP or email is used.
-    Five wrong answers lock recovery for 15 minutes; a successful reset signs out all sessions."""
+def _validate_new_password(new_password) -> None:
     if not isinstance(new_password, str) or len(new_password) < 8:
         raise ShopError("new password must be at least 8 characters")
-    user = db.one("SELECT id FROM users WHERE email=?", email)
-    if user is None:
-        raise ShopError("password reset is not available for this account")
-    rec = db.one("SELECT answer_hash, failures, locked_until FROM password_recovery WHERE user_id=?",
-                 user["id"])
-    if rec is None:
-        raise ShopError("password reset is not available for this account")
+
+
+def _account_details_method() -> dict:
+    return {
+        "method": "account_details",
+        "message": "Enter the delivery address saved on your account to verify it's you.",
+    }
+
+
+def start_reset(email: str) -> dict:
+    """Begin password recovery from the login page.
+    Sends a 6-digit code to the registered email when an email provider is configured and
+    the account exists; otherwise falls back to verifying the saved delivery address."""
+    user = db.one("SELECT id, email FROM users WHERE email=?", email)
+    if user is None or not reset_email.is_configured():
+        return _account_details_method()
     now = time.time()
-    if rec["locked_until"] and rec["locked_until"] > now:
-        raise ShopError("too many wrong answers. Try again later.")
-    try:
-        normalised = _normalise_answer(answer)
-    except ShopError:
-        normalised = ""
-    if not normalised or not _check_password(normalised, rec["answer_hash"]):
-        failures = int(rec["failures"] or 0) + 1
-        locked_until = now + RESET_LOCK_SECONDS if failures >= RESET_MAX_FAILURES else 0
-        db.run("UPDATE password_recovery SET failures=?, locked_until=? WHERE user_id=?",
-               failures, locked_until, user["id"])
-        raise ShopError("incorrect answer")
+    challenge_id = "pr_" + secrets.token_urlsafe(24)
+    code = _new_code()
+    expires_at = now + RESET_TTL
+    resend_at = now + RESET_RESEND_SECONDS
     with db.lock:
-        db.run("UPDATE users SET password=? WHERE id=?",
+        db.run("DELETE FROM password_reset WHERE used = 1 OR expires_at < ?", now - 86400)
+        db.run("INSERT INTO password_reset(id, user_id, email, code_hash, created_at, expires_at, "
+               "resend_at, attempts, used) VALUES(?,?,?,?,?,?,?,0,0)",
+               challenge_id, user["id"], user["email"],
+               hash_reset_code(challenge_id, user["email"], code), now, expires_at, resend_at)
+    try:
+        reset_email.send_reset_code(user["email"], code)
+    except reset_email.EmailError:
+        db.run("UPDATE password_reset SET used = 1 WHERE id = ?", challenge_id)
+        return _account_details_method()
+    with db.lock:
+        db.run("UPDATE password_reset SET used = 1 WHERE user_id = ? AND used = 0 AND id != ?",
+               user["id"], challenge_id)
+    return {
+        "method": "email_otp",
+        "challenge_id": challenge_id,
+        "email": _mask_email(user["email"]),
+        "expires_in_seconds": RESET_TTL,
+        "resend_after_seconds": RESET_RESEND_SECONDS,
+        "message": "We emailed a 6-digit reset code to your registered email.",
+    }
+
+
+def resend_reset(challenge_id: str) -> dict:
+    """Send a fresh code on the same reset challenge, after the 60-second wait."""
+    if not reset_email.is_configured():
+        raise ResetError("reset email is not configured", 400)
+    now = time.time()
+    row = db.one("SELECT * FROM password_reset WHERE id = ?", challenge_id)
+    if row is None or int(row["used"]) or float(row["expires_at"]) <= now:
+        raise ResetError("reset request is invalid or expired; start again", 400)
+    wait = max(0, math.ceil(float(row["resend_at"]) - now))
+    if wait > 0:
+        raise ResetError(f"please wait {wait} seconds before requesting another code", 429, wait)
+    code = _new_code()
+    expires_at = now + RESET_TTL
+    resend_at = now + RESET_RESEND_SECONDS
+    try:
+        reset_email.send_reset_code(row["email"], code)
+    except reset_email.EmailError as error:
+        raise ResetError(str(error), 503) from None
+    with db.lock:
+        db.run("UPDATE password_reset SET code_hash = ?, created_at = ?, expires_at = ?, "
+               "resend_at = ?, attempts = 0 WHERE id = ?",
+               hash_reset_code(challenge_id, row["email"], code), now, expires_at, resend_at,
+               challenge_id)
+    return {"ok": True, "expires_in_seconds": RESET_TTL,
+            "resend_after_seconds": RESET_RESEND_SECONDS}
+
+
+def reset_with_otp(challenge_id, code, new_password) -> dict:
+    """Verify an emailed reset code and set a new password. Invalidates every session."""
+    _validate_new_password(new_password)
+    if not isinstance(challenge_id, str) or not challenge_id:
+        raise ShopError("reset request is invalid or expired; start again")
+    code_text = str(code).strip() if code is not None else ""
+    now = time.time()
+    with db.lock:
+        row = db.one("SELECT * FROM password_reset WHERE id = ?", challenge_id)
+        if row is None or int(row["used"]) or float(row["expires_at"]) <= now:
+            raise ShopError("reset code is invalid or expired; request a new code")
+        attempts = int(row["attempts"] or 0)
+        if attempts >= RESET_MAX_ATTEMPTS:
+            raise ResetError("too many wrong attempts; request a new code", 429)
+        expected = (hash_reset_code(challenge_id, row["email"], code_text)
+                    if CODE_PATTERN.fullmatch(code_text) else "")
+        if not expected or not hmac.compare_digest(row["code_hash"], expected):
+            attempts += 1
+            db.run("UPDATE password_reset SET attempts = ? WHERE id = ?", attempts, challenge_id)
+            if attempts >= RESET_MAX_ATTEMPTS:
+                raise ResetError("too many wrong attempts; request a new code", 429)
+            left = RESET_MAX_ATTEMPTS - attempts
+            raise ShopError(f"wrong code; {left} attempt{'s' if left != 1 else ''} left")
+        user_id = int(row["user_id"])
+        db.run("UPDATE users SET password = ? WHERE id = ?",
+               _hash_password(new_password, secrets.token_bytes(16)), user_id)
+        db.run("UPDATE password_reset SET used = 1 WHERE user_id = ? AND used = 0", user_id)
+        db.run("DELETE FROM password_reset_guard WHERE user_id = ?", user_id)
+        db.run("DELETE FROM tokens WHERE user_id = ?", user_id)
+    return {"ok": True}
+
+
+def reset_with_address(email: str, address, new_password) -> dict:
+    """Verify the delivery address saved at signup and set a new password.
+    Works for every existing account without any recovery setup. Five wrong attempts
+    lock reset for 15 minutes; a successful reset signs out every existing session."""
+    _validate_new_password(new_password)
+    user = db.one("SELECT id, address FROM users WHERE email = ?", email)
+    supplied = _normalise_address(address)
+    if user is None or len(supplied) < 3 or len(supplied) > 200:
+        raise ShopError("could not verify that email and delivery address")
+    stored = _normalise_address(user["address"])
+    now = time.time()
+    with db.lock:
+        guard = db.one("SELECT failures, locked_until FROM password_reset_guard WHERE user_id = ?",
+                       user["id"])
+        if guard is not None and guard["locked_until"] and float(guard["locked_until"]) > now:
+            wait = max(1, math.ceil(float(guard["locked_until"]) - now))
+            raise ResetError(f"too many wrong attempts; try again in {wait} seconds", 429, wait)
+        ok = bool(stored) and hmac.compare_digest(stored.encode("utf-8"), supplied.encode("utf-8"))
+        if not ok:
+            failures = (int(guard["failures"] or 0) + 1) if guard is not None else 1
+            locked_until = now + RESET_LOCK_SECONDS if failures >= RESET_MAX_FAILURES else 0
+            if guard is None:
+                db.run("INSERT INTO password_reset_guard(user_id, failures, locked_until) "
+                       "VALUES(?,?,?)", user["id"], failures, locked_until)
+            else:
+                db.run("UPDATE password_reset_guard SET failures = ?, locked_until = ? "
+                       "WHERE user_id = ?", failures, locked_until, user["id"])
+            if locked_until:
+                raise ResetError("too many wrong attempts; try again in 15 minutes", 429,
+                                 RESET_LOCK_SECONDS)
+            raise ShopError("could not verify that email and delivery address")
+        db.run("UPDATE users SET password = ? WHERE id = ?",
                _hash_password(new_password, secrets.token_bytes(16)), user["id"])
-        db.run("UPDATE password_recovery SET failures=0, locked_until=0 WHERE user_id=?", user["id"])
-        db.run("DELETE FROM tokens WHERE user_id=?", user["id"])
+        db.run("DELETE FROM password_reset_guard WHERE user_id = ?", user["id"])
+        db.run("UPDATE password_reset SET used = 1 WHERE user_id = ? AND used = 0", user["id"])
+        db.run("DELETE FROM tokens WHERE user_id = ?", user["id"])
     return {"ok": True}
