@@ -12,6 +12,8 @@
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem("token");
 let authMode = "login";
+let forgotStep = 1;
+let forgotEmail = "";
 let busy = false;
 let cartBusy = false;
 let profile = null;
@@ -125,11 +127,22 @@ function toggleTheme() {
 function setAuthMode(mode) {
   authMode = mode;
   const isSignup = mode === "signup";
+  forgotStep = 1;
+  forgotEmail = "";
+  $("forgotForm").reset();
+  $("forgotForm").hidden = true;
+  $("forgotStep2").hidden = true;
+  $("forgotError").textContent = "";
+  $("fpEmail").disabled = false;
+  $("forgotSubmit").textContent = "Continue";
+  $("auth").hidden = false;
+  $("authTabs").hidden = false;
   $("tabLogin").classList.toggle("is-active", !isSignup);
   $("tabSignup").classList.toggle("is-active", isSignup);
   $("tabLogin").setAttribute("aria-selected", String(!isSignup));
   $("tabSignup").setAttribute("aria-selected", String(isSignup));
   $("signupFields").hidden = !isSignup;
+  $("forgotLinkWrap").hidden = isSignup;
   $("authTitle").textContent = isSignup ? "Create your account" : "Welcome back";
   $("authSubtitle").textContent = isSignup
     ? "Set your city, diet and allergens so every suggestion is safe for you."
@@ -137,6 +150,103 @@ function setAuthMode(mode) {
   $("authSubmit").textContent = isSignup ? "Create account" : "Log in";
   $("password").setAttribute("autocomplete", isSignup ? "new-password" : "current-password");
   $("error").textContent = "";
+}
+
+function openForgot() {
+  forgotStep = 1;
+  forgotEmail = "";
+  $("forgotForm").reset();
+  $("forgotStep2").hidden = true;
+  $("forgotError").textContent = "";
+  $("fpEmail").disabled = false;
+  $("forgotSubmit").textContent = "Continue";
+  $("auth").hidden = true;
+  $("authTabs").hidden = true;
+  $("forgotForm").hidden = false;
+  $("authTitle").textContent = "Reset your password";
+  $("authSubtitle").textContent = "Enter your email to see the recovery question you set — no OTP needed.";
+  $("fpEmail").focus();
+}
+
+function closeForgot() {
+  setAuthMode("login");
+  $("email").focus();
+}
+
+function bindForgot() {
+  $("forgotLink").addEventListener("click", openForgot);
+  $("forgotBack").addEventListener("click", closeForgot);
+
+  $("forgotForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const error = $("forgotError");
+    const button = $("forgotSubmit");
+    error.textContent = "";
+    if (forgotStep === 1) {
+      const email = $("fpEmail").value.trim();
+      if (!email || !email.includes("@")) {
+        error.textContent = "Enter a valid email address."; $("fpEmail").focus(); return;
+      }
+      if (button.disabled) return;
+      button.disabled = true;
+      const label = button.textContent;
+      button.textContent = "Checking…";
+      try {
+        const response = await api("/api/forgot/question", { email });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          error.textContent = data.error || "Could not find a recovery question for that email.";
+          return;
+        }
+        forgotEmail = email;
+        forgotStep = 2;
+        $("forgotQuestion").textContent = data.question_text || "Recovery question";
+        $("forgotStep2").hidden = false;
+        $("fpEmail").disabled = true;
+        $("fpAnswer").value = "";
+        $("fpPassword").value = "";
+        $("fpConfirm").value = "";
+        button.textContent = "Reset password";
+        $("authSubtitle").textContent = "Answer your recovery question and choose a new password.";
+        $("fpAnswer").focus();
+      } catch (_) {
+        error.textContent = "Network error. Check your connection and try again.";
+      } finally {
+        button.disabled = false;
+        if (forgotStep === 1) button.textContent = label;
+      }
+      return;
+    }
+    const answer = $("fpAnswer").value.trim();
+    const password = $("fpPassword").value;
+    const confirm = $("fpConfirm").value;
+    if (answer.length < 2) { error.textContent = "Enter the answer to your recovery question."; $("fpAnswer").focus(); return; }
+    if (password.length < 8) { error.textContent = "New password must be at least 8 characters."; $("fpPassword").focus(); return; }
+    if (password !== confirm) { error.textContent = "The passwords do not match."; $("fpConfirm").focus(); return; }
+    if (button.disabled) return;
+    button.disabled = true;
+    const label = button.textContent;
+    button.textContent = "Resetting…";
+    try {
+      const response = await api("/api/forgot/reset", { email: forgotEmail, answer, new_password: password });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        error.textContent = data.error || "Could not reset your password.";
+        return;
+      }
+      const email = forgotEmail;
+      setAuthMode("login");
+      $("email").value = email;
+      $("password").value = "";
+      $("password").focus();
+      toast("Password reset. Log in with your new password.", "success");
+    } catch (_) {
+      error.textContent = "Network error. Check your connection and try again.";
+    } finally {
+      button.disabled = false;
+      button.textContent = label;
+    }
+  });
 }
 
 function allergenList() {
@@ -175,6 +285,7 @@ async function finishLogin(newToken, wasSignup) {
 function bindAuth() {
   $("tabLogin").addEventListener("click", () => setAuthMode("login"));
   $("tabSignup").addEventListener("click", () => setAuthMode("signup"));
+  bindForgot();
 
   $("allergens").addEventListener("input", syncAllergenChips);
   document.querySelectorAll(".chip-toggle").forEach((btn) => {
@@ -213,12 +324,24 @@ function bindAuth() {
       if (!Number.isFinite(budget) || budget < 1 || budget > 100000) {
         error.textContent = "Budget must be between ₹1 and ₹1,00,000."; $("budget").focus(); return;
       }
+      const question = $("securityQuestion").value;
+      const answer = $("securityAnswer").value.trim();
+      if (!question) {
+        error.textContent = "Choose a recovery question so you can reset your password without OTP.";
+        $("securityQuestion").focus(); return;
+      }
+      if (answer.length < 2) {
+        error.textContent = "Enter a recovery answer (at least 2 characters).";
+        $("securityAnswer").focus(); return;
+      }
       Object.assign(body, {
         city: $("city").value,
         diet: dietInput ? dietInput.value : "veg",
         address: $("address").value.trim(),
         budget,
         allergens: allergenList(),
+        security_question: question,
+        security_answer: answer,
       });
     }
 
@@ -250,7 +373,7 @@ function bindAuth() {
 // ---------- app shell ----------
 function showAuth() {
   closeProfileEdit();
-  $("auth").hidden = false;
+  closeRecoveryEdit();
   setAuthMode("login");
   $("app").hidden = true;
   $("authView").hidden = false;
@@ -295,6 +418,7 @@ async function show() {
     $("app").hidden = false;
     $("userChip").hidden = false;
     renderProfile(profile);
+    renderRecovery();
     showCart(cart);
     showFavorites(favData);
     renderInsights(insightsData);
@@ -421,6 +545,71 @@ function bindProfile() {
         : "Profile preferences saved.", "success");
     } catch (_) {
       error.textContent = "Network error while saving your profile.";
+    } finally {
+      button.disabled = false;
+      button.textContent = label;
+    }
+  });
+}
+
+// ---------- password recovery setup (for existing / signed-in users) ----------
+function renderRecovery() {
+  const has = Boolean(profile && profile.has_recovery_question);
+  $("recoveryBadge").hidden = !has;
+  $("recoveryStatus").textContent = has
+    ? "✓ Recovery question set. Use “Forgot password?” on the log-in screen if you ever forget your password."
+    : "Not set yet — add a question and answer so you can reset your password without OTP or email.";
+  $("recoveryEditBtn").textContent = has ? "Change recovery question" : "Set recovery question";
+}
+
+function closeRecoveryEdit() {
+  const form = $("recoveryForm");
+  if (!form) return;
+  form.hidden = true;
+  form.reset();
+  $("rcError").textContent = "";
+  $("recoveryEditBtn").hidden = false;
+}
+
+function openRecoveryEdit() {
+  $("recoveryForm").hidden = false;
+  $("recoveryEditBtn").hidden = true;
+  $("rcError").textContent = "";
+  $("rcQuestion").value = "";
+  $("rcAnswer").value = "";
+  $("rcPassword").value = "";
+  $("rcQuestion").focus();
+}
+
+function bindRecovery() {
+  $("recoveryEditBtn").addEventListener("click", openRecoveryEdit);
+  $("rcCancelBtn").addEventListener("click", closeRecoveryEdit);
+  $("recoveryForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const error = $("rcError");
+    error.textContent = "";
+    const question = $("rcQuestion").value;
+    const answer = $("rcAnswer").value.trim();
+    const password = $("rcPassword").value;
+    if (!question) { error.textContent = "Choose a recovery question."; $("rcQuestion").focus(); return; }
+    if (answer.length < 2) { error.textContent = "Recovery answer must be at least 2 characters."; $("rcAnswer").focus(); return; }
+    if (!password) { error.textContent = "Enter your current password to confirm."; $("rcPassword").focus(); return; }
+    const button = $("rcSaveBtn");
+    if (button.disabled) return;
+    button.disabled = true;
+    const label = button.textContent;
+    button.textContent = "Saving…";
+    try {
+      const response = await api("/api/security/question", { password, question, answer });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+      if (!response.ok) { error.textContent = data.error || "Could not save your recovery question."; return; }
+      profile = { ...profile, has_recovery_question: true };
+      renderRecovery();
+      closeRecoveryEdit();
+      toast("Recovery question saved. You can now reset your password without OTP.", "success");
+    } catch (_) {
+      error.textContent = "Network error while saving your recovery question.";
     } finally {
       button.disabled = false;
       button.textContent = label;
@@ -1326,8 +1515,30 @@ function renderGroup(g) {
 
 async function initGroupView() {
   const id = (groupState && groupState.group_id) || groupIdFromPath();
-  if (id) await loadGroup(id, true);
-  else resetGroupView();
+  if (id) {
+    openSidebarMenu("menuGroup");
+    await loadGroup(id, true);
+  } else resetGroupView();
+}
+
+// ---------- sidebar app menu (one section open at a time) ----------
+function openSidebarMenu(id) {
+  const menu = $(id);
+  if (!menu || menu.open) return;
+  document.querySelectorAll(".side-menu").forEach((other) => {
+    if (other !== menu && other.open) other.open = false;
+  });
+  menu.open = true;
+}
+
+function bindSidebarMenus() {
+  const menus = Array.from(document.querySelectorAll(".side-menu"));
+  menus.forEach((menu) => {
+    menu.addEventListener("toggle", () => {
+      if (!menu.open) return;
+      menus.forEach((other) => { if (other !== menu && other.open) other.open = false; });
+    });
+  });
 }
 
 function tickGroupTimer() {
@@ -1564,7 +1775,7 @@ function startChat() {
   addBotMessage(
     `Hi ${name}! 👋 I'm Genie, your food concierge.\n\n` +
     `Tell me what you're craving — a dish, cuisine, budget or mood — and I'll find safe picks for your ${diet} profile${allergenNote}. ` +
-    `Try a quick prompt below, or ask something like **"spicy veg dinner under ₹350"**. I'll always show a preview before placing an order.`
+    `Try a suggested pick or quick filter in the sidebar, or ask something like **"spicy veg dinner under ₹350"**. I'll always show a preview before placing an order.`
   );
 }
 
@@ -1719,6 +1930,8 @@ function init() {
   bindOrders();
   bindLocation();
   bindProfile();
+  bindRecovery();
+  bindSidebarMenus();
   bindFilters();
   bindGroup();
   bindSpeech();

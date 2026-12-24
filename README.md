@@ -46,6 +46,7 @@ still has no tool to set location or place an order.
 | Spending insights | `GET /api/insights` | Computed from the signed-in user's own non-cancelled orders: this month (IST) and last-30-days totals/counts, all-time total, average order, top dish by quantity and top restaurant by spend. Shown in the sidebar and refreshed after orders/cancels. |
 | Group bill split | `GET /api/groups/{id}` and group add/confirm responses | `shares` lists each member's dish count and subtotal (sum equals `total`), so the group panel can show who owes what without any payment flow. |
 | Edit preferences | `POST /api/profile` with `{diet?, allergens?, budget?}` | Same validation as signup (`diet` in veg/jain/eggetarian/nonveg, known allergens only, whole budget 1–100000). City and address are never accepted here (city only changes via “Use my location”). Stricter preferences delete cart lines that are no longer safe and invalidate pending confirmations; removed dish names are returned. |
+| Forgot password (no OTP) | `POST /api/forgot/question`, `POST /api/forgot/reset`, `POST /api/security/question` | Signup asks for a recovery question and answer; signed-in users can set/change it under “Password recovery” (requires their current password). Answers are stored only as salted scrypt hashes, compared case/space-insensitively. Reset returns the question for an email, verifies the answer and sets a new password; 5 wrong answers lock recovery for 15 minutes and a successful reset invalidates every existing token. No OTP or email is sent. |
 
 ## Tests
     pip install pytest && python -m pytest -q
@@ -55,8 +56,9 @@ still has no tool to set location or place an order.
 reorder re-checks, meal windows, quick filters, group orders). `tests/test_food_cards.py`
 covers representative images, credits, placeholders and image serving. `tests/test_new_features.py`
 covers favourites, order ratings, spending insights, profile editing, group bill split, password
-token login and the absence of the old OTP/UPI endpoints. `tests/test_evals.py` covers the remote
-eval checks.
+token login and the absence of the old OTP/UPI endpoints. `tests/test_password_reset.py` covers
+the no-OTP forgot-password flow, hashed answers, lockout, session invalidation and the
+chat/quick-filter layout split. `tests/test_evals.py` covers the remote eval checks.
 
 ## Deploy (Render)
 New > Blueprint > pick this repo. Set BASE_URL (your https URL), LLM_API_KEY and DATABASE_URL.

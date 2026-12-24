@@ -70,7 +70,8 @@ async def me(request: Request):
         return JSONResponse({"error": "log in first"}, 401)
     return JSONResponse({"user_id": user_id, "email": row["email"], "diet": row["diet"],
                          "allergens": json.loads(row["allergens"] or "[]"),
-                         "city": row["city"], "budget": row["budget"], "address": row["address"]})
+                         "city": row["city"], "budget": row["budget"], "address": row["address"],
+                         "has_recovery_question": auth.has_recovery(user_id)})
 
 
 async def location(request: Request):
@@ -346,6 +347,59 @@ async def update_profile(request: Request):
     return JSONResponse(result)
 
 
+async def forgot_question(request: Request):
+    """Return the account's recovery question after the user enters their email (no OTP or email sent)."""
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError
+        email = str(body["email"]).strip().lower()
+        if not email or "@" not in email:
+            raise ShopError("enter a valid email address")
+        result = auth.recovery_question(email)
+    except ShopError as error:
+        message = str(error)
+        return JSONResponse({"error": message}, 404 if message == "account not found" else 400)
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        return JSONResponse({"error": "bad request"}, 400)
+    return JSONResponse(result)
+
+
+async def forgot_reset(request: Request):
+    """Reset the password after verifying the recovery answer. Signs out all existing sessions."""
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError
+        email = str(body["email"]).strip().lower()
+        if not email or "@" not in email:
+            raise ShopError("enter a valid email address")
+        result = auth.reset_password(email, body.get("answer"), body.get("new_password"))
+    except ShopError as error:
+        return JSONResponse({"error": str(error)}, 400)
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        return JSONResponse({"error": "bad request"}, 400)
+    return JSONResponse(result)
+
+
+async def set_recovery_question(request: Request):
+    """Set or change the recovery question. Requires the signed-in user's current password."""
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError
+        result = auth.update_recovery(user_id, body.get("password"), body.get("question"),
+                                      body.get("answer"))
+    except ShopError as error:
+        return JSONResponse({"error": str(error)}, 400)
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        return JSONResponse({"error": "bad request"}, 400)
+    return JSONResponse(result)
+
+
 async def cancel(request: Request):
     _, user_id = bearer(request)
     if user_id is None:
@@ -436,3 +490,6 @@ def register(mcp) -> None:
     mcp.custom_route("/api/favourites", methods=["POST"])(favorite_set)
     mcp.custom_route("/api/insights", methods=["GET"])(spending_insights)
     mcp.custom_route("/api/profile", methods=["POST"])(update_profile)
+    mcp.custom_route("/api/forgot/question", methods=["POST"])(forgot_question)
+    mcp.custom_route("/api/forgot/reset", methods=["POST"])(forgot_reset)
+    mcp.custom_route("/api/security/question", methods=["POST"])(set_recovery_question)

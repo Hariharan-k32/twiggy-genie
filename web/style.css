@@ -351,6 +351,28 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
   color: var(--muted); font: inherit; font-size: 12.5px; text-decoration: underline;
 }
 .link-btn:hover { color: var(--text); }
+.auth-links { display: flex; justify-content: flex-end; margin: 10px 0 0; }
+.auth-links .link-btn { font-size: 13px; }
+.forgot-form { margin-top: 2px; }
+.forgot-question {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.forgot-actions { margin-top: 10px; text-align: center; }
+.signup-recovery {
+  margin: 2px 0 14px;
+  padding: 11px 12px 2px;
+  border: 1px dashed var(--border);
+  border-radius: 13px;
+  background: var(--surface-2);
+}
+.signup-recovery > p { margin-bottom: 10px; }
 .auth-note {
   margin: 16px 0 0;
   padding-top: 14px;
@@ -373,9 +395,9 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 
 .chat-card {
   position: sticky;
-  top: 86px;
-  height: calc(100vh - 108px);
-  min-height: 580px;
+  top: 76px;
+  height: calc(100vh - 92px);
+  min-height: 560px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -521,17 +543,16 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .typing-bubble span:nth-child(2) { animation-delay: .15s; }
 .typing-bubble span:nth-child(3) { animation-delay: .3s; }
 
-/* Quick filters */
+/* Quick filters (inside the sidebar "Quick filters & picks" menu, separate from the chat) */
+.discover-body { display: flex; flex-direction: column; gap: 10px; }
+.discover-body .filter-bar { flex-direction: column; align-items: flex-start; gap: 8px; }
 .filter-bar {
-  display: flex; align-items: center; gap: 8px;
-  padding: 9px 16px 2px;
-  border-top: 1px solid var(--border);
-  overflow-x: auto;
-  scrollbar-width: none;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+  padding: 0;
+  overflow: visible;
 }
-.filter-bar::-webkit-scrollbar { display: none; }
-.filter-title { flex: 0 0 auto; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
-.filter-chips { display: flex; gap: 6px; }
+.filter-title { flex: 0 0 auto; font-size: 11px; font-weight: 700; letter-spacing: .035em; text-transform: uppercase; color: var(--muted); }
+.filter-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .filter-chip {
   flex: 0 0 auto;
   padding: 5px 10px;
@@ -592,20 +613,22 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .food-grid .food-card { width: auto; }
 .surprise-chip { align-self: center; }
 
-/* Suggestions */
+/* Suggestions (inside the sidebar "Quick filters & picks" menu) */
 .suggestions-head {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 6px 18px 0;
+  padding: 0;
 }
 .meal-label { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 .suggestions {
-  display: flex; gap: 10px;
+  display: flex; gap: 9px;
   align-items: stretch;
-  padding: 8px 16px 12px;
+  padding: 0 0 2px;
   overflow-x: auto;
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
+.discover-body .food-card { width: 172px; flex: 0 0 auto; }
+.discover-body .suggestions:empty { display: none; }
 .suggestions::-webkit-scrollbar { display: none; }
 .suggestions.is-disabled { opacity: .5; pointer-events: none; }
 .suggestion {
@@ -673,18 +696,66 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .switch input:checked + .switch-track::after { transform: translateX(14px); }
 .switch input:focus-visible + .switch-track { outline: 2.5px solid var(--brand); outline-offset: 2px; }
 
-/* ---------- Sidebar ---------- */
-.sidebar { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+/* ---------- Sidebar: app-style profile header + collapsible menu ---------- */
+.sidebar { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 
-.profile-card { padding: 15px 17px; }
-.profile-row { display: flex; align-items: center; gap: 12px; }
+.profile-card { padding: 0; overflow: hidden; }
+.profile-eyebrow {
+  padding: 9px 17px;
+  background: linear-gradient(135deg, var(--brand-soft), var(--surface));
+  border-bottom: 1px solid var(--border);
+  font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--brand-2);
+}
+.profile-row { display: flex; align-items: center; gap: 12px; padding: 14px 17px; }
 .profile-card .icon-btn { width: 34px; height: 34px; flex-shrink: 0; font-size: 14px; }
-.profile-form { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.profile-form { margin: 0 17px 15px; padding-top: 12px; border-top: 1px solid var(--border); }
 .profile-form .field { margin-bottom: 10px; }
 .profile-form .chip-row { margin: -4px 0 10px; }
 .profile-form-actions { display: flex; gap: 8px; margin-bottom: 8px; }
 .profile-form-actions .btn { flex: 1; }
-.favorites-card, .insights-card { padding: 17px 17px 15px; }
+
+/* Collapsible menu list: one section opens at a time, like a mobile app. */
+.side-menu-list {
+  padding: 6px;
+  display: flex; flex-direction: column; gap: 2px;
+  overflow: hidden;
+}
+.side-menu { border-radius: 13px; }
+.side-menu[open] { background: var(--bg-soft); box-shadow: var(--shadow-sm); }
+.side-menu-head {
+  list-style: none;
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 10px;
+  border-radius: 12px;
+  cursor: pointer;
+  font-size: 13.5px; font-weight: 600;
+  user-select: none;
+  transition: background .15s;
+}
+.side-menu-head::-webkit-details-marker { display: none; }
+.side-menu-head:hover { background: var(--surface-2); }
+.side-menu-head:focus-visible { outline: 2.5px solid var(--brand); outline-offset: -2px; }
+.side-icon {
+  width: 30px; height: 30px; flex-shrink: 0;
+  border-radius: 10px;
+  background: var(--surface-2);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 15px;
+}
+.side-menu[open] .side-icon { background: var(--brand-soft); }
+.side-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-menu-head .badge { flex-shrink: 0; }
+.side-chevron {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 13px;
+  transition: transform .18s ease;
+}
+.side-menu[open] .side-chevron { transform: rotate(180deg); }
+.side-menu-body { padding: 2px 12px 13px; }
+.side-menu-body > p:first-child { margin-top: 0; }
+
 .fav-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; }
 .fav-item + .fav-item { border-top: 1px dashed var(--border); }
 .fav-item.is-blocked .fav-name { color: var(--muted); }
@@ -697,9 +768,14 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .insight-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 12.5px; }
 .insight-label { color: var(--muted); }
 .insight-value { font-size: 12.5px; text-align: right; }
-.location-card { padding: 13px 15px; }
-.location-card .btn { margin-bottom: 7px; }
-.location-card p { text-align: center; }
+.location-body .btn { margin-bottom: 7px; }
+.location-body p { text-align: center; }
+.recovery-body > p { margin-bottom: 9px; }
+.recovery-form { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.recovery-form .field { margin-bottom: 10px; }
+.recovery-form .field select,
+.recovery-form .field input { padding: 9px 11px; font-size: 13.5px; }
+.recovery-form .profile-form-actions { margin-bottom: 8px; }
 .profile-avatar {
   width: 44px; height: 44px; flex-shrink: 0;
   border-radius: 14px;
@@ -728,9 +804,6 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .tag-allergen { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
 .tag-safe { background: var(--accent-soft); color: var(--accent-strong); border-color: transparent; }
 
-.cart-card, .orders-card, .group-card { padding: 17px 17px 15px; }
-.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-.card-head h3 { font-size: 14.5px; letter-spacing: -.01em; }
 .badge {
   font-size: 11px; font-weight: 700;
   padding: 3px 8px;
@@ -975,12 +1048,10 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
   .chat-head { padding: 12px 13px; }
   .chat { padding: 14px; gap: 11px; }
   .msg { max-width: 94%; }
-  .filter-bar { padding: 8px 10px 2px; }
-  .suggestions { padding: 7px 10px 9px; }
+  .side-menu-head { padding: 10px 8px; }
   .composer { margin: 0 10px; }
   .composer-foot { padding: 8px 12px 11px; }
   .composer-foot > .tiny { display: none; }
-  .cart-card, .orders-card, .group-card { padding: 15px 14px 13px; }
   .toasts { right: 12px; bottom: 12px; }
 }
 

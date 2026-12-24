@@ -105,6 +105,24 @@
             <button type="button" class="chip-toggle" data-allergen="shellfish" aria-pressed="false">Shellfish</button>
           </div>
         </div>
+        <div class="signup-recovery">
+          <p class="muted tiny">Password recovery (no OTP or email needed): pick a question and answer to reset your password if you forget it.</p>
+          <label class="field">
+            <span>Recovery question</span>
+            <select id="securityQuestion">
+              <option value="">Choose a question…</option>
+              <option value="pet">What was the name of your first pet?</option>
+              <option value="birth_city">In which city were you born?</option>
+              <option value="childhood_nickname">What was your childhood nickname?</option>
+              <option value="first_car">What was the model of your first car?</option>
+              <option value="favourite_food">What is your favourite food?</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Recovery answer</span>
+            <input id="securityAnswer" placeholder="Something only you know" autocomplete="off">
+          </label>
+        </div>
         <label class="field">
           <span>Delivery address</span>
           <input id="address" placeholder="Flat, street, area" autocomplete="street-address">
@@ -113,8 +131,37 @@
 
       <p id="error" class="form-error" role="alert"></p>
       <button id="authSubmit" type="submit" class="btn primary wide">Log in</button>
+      <div id="forgotLinkWrap" class="auth-links">
+        <button id="forgotLink" type="button" class="link-btn">Forgot password?</button>
+      </div>
     </form>
-    <p class="auth-note">🔒 Your password is stored only as a salted hash. Ordering is confirmed in chat — Genie never places an order without your yes.</p>
+    <form id="forgotForm" class="forgot-form" hidden novalidate>
+      <label class="field">
+        <span>Email</span>
+        <input id="fpEmail" type="email" placeholder="you@example.com" autocomplete="username">
+      </label>
+      <div id="forgotStep2" hidden>
+        <p id="forgotQuestion" class="forgot-question"></p>
+        <label class="field">
+          <span>Your answer</span>
+          <input id="fpAnswer" type="text" placeholder="Answer you set at signup" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>New password</span>
+          <input id="fpPassword" type="password" placeholder="At least 8 characters" autocomplete="new-password">
+        </label>
+        <label class="field">
+          <span>Confirm new password</span>
+          <input id="fpConfirm" type="password" placeholder="Repeat new password" autocomplete="new-password">
+        </label>
+      </div>
+      <p id="forgotError" class="form-error" role="alert"></p>
+      <button id="forgotSubmit" type="submit" class="btn primary wide">Continue</button>
+      <div class="forgot-actions">
+        <button id="forgotBack" type="button" class="link-btn">← Back to log in</button>
+      </div>
+    </form>
+    <p class="auth-note">🔒 Your password is stored only as a salted hash. Forgot password verifies your recovery question — no OTP. Ordering is confirmed in chat — Genie never places an order without your yes.</p>
   </section>
 </main>
 
@@ -132,25 +179,6 @@
 
       <div id="chat" class="chat" aria-live="polite"></div>
 
-      <div class="filter-bar" aria-label="Quick filters">
-        <span class="filter-title">⚡ Quick filters</span>
-        <div class="filter-chips" id="filterChips">
-          <button type="button" class="filter-chip" data-filter="budget" aria-pressed="false">💸 Under ₹200</button>
-          <button type="button" class="filter-chip" data-filter="fast" aria-pressed="false">⏱️ Under 30 min</button>
-          <button type="button" class="filter-chip" data-filter="rated" aria-pressed="false">⭐ Rating 4+</button>
-          <button type="button" class="filter-chip" data-filter="spicy" aria-pressed="false">🌶️ Spicy</button>
-        </div>
-      </div>
-
-      <div class="suggestions-head">
-        <span id="mealLabel" class="meal-label">✨ Suggested for you</span>
-      </div>
-      <div class="suggestions" id="suggestions" aria-label="Quick prompts">
-        <button type="button" class="suggestion" data-prompt="Spicy veg dosa under ₹300">🌶️ Spicy veg dosa under ₹300</button>
-        <button type="button" class="suggestion" data-prompt="Best rated biryani under ₹400">🍛 Best biryani under ₹400</button>
-        <button type="button" class="suggestion" data-prompt="What is in my cart?">🛒 What's in my cart?</button>
-      </div>
-
       <form id="send" class="composer">
         <button type="button" id="mic" class="icon-btn composer-icon" title="Speak instead of typing" aria-label="Speak">🎤</button>
         <input id="message" placeholder="Ask Genie for a dish…" maxlength="1000" autocomplete="off" aria-label="Message Genie">
@@ -166,8 +194,9 @@
       </div>
     </section>
 
-    <aside class="sidebar" aria-label="Cart, orders and profile">
+    <aside class="sidebar" aria-label="Profile and app menu">
       <section class="card profile-card" aria-label="Your profile">
+        <div class="profile-eyebrow" aria-hidden="true">👤 Your account</div>
         <div class="profile-row">
           <div class="profile-avatar" id="profileAvatar" aria-hidden="true">🙂</div>
           <div class="profile-info">
@@ -211,70 +240,167 @@
           <p class="muted tiny">City is set with “Use my location”; your delivery address stays fixed.</p>
         </form>
       </section>
-      <section class="card location-card" aria-label="Location">
-        <button id="useLocation" type="button" class="btn ghost small wide">📍 Use my location</button>
-        <p class="muted tiny">Matching you to the nearest served city (within 40 km). Changing city clears your cart.</p>
-      </section>
 
-      <section class="card favorites-card" aria-label="Favourite dishes">
-        <div class="card-head">
-          <h3>❤️ Favourites</h3>
-          <span id="favCount" class="badge" hidden>0</span>
-        </div>
-        <div id="favorites" class="favorites-body"></div>
-      </section>
-
-      <section class="card cart-card" aria-label="Cart">
-        <div class="card-head">
-          <h3>🛒 Your cart</h3>
-          <span id="cartCount" class="badge">0 items</span>
-        </div>
-        <p id="cartRestaurant" class="cart-restaurant" hidden></p>
-        <div id="cart" class="cart-body"></div>
-        <button id="reorderBtn" type="button" class="btn ghost small wide reorder-btn">🔁 My usual — reorder my last meal</button>
-        <div id="cartFooter" class="cart-footer" hidden>
-          <div class="total-row"><span>Total</span><strong id="cartTotal">₹0</strong></div>
-          <button id="reviewBtn" type="button" class="btn primary wide">Review &amp; order in chat</button>
-          <p class="muted tiny center">Genie will show a preview. Reply “yes” to place the order.</p>
-        </div>
-      </section>
-
-      <section class="card group-card" aria-label="Group order">
-        <div class="card-head">
-          <h3>👥 Group order</h3>
-          <span id="groupBadge" class="badge" hidden></span>
-        </div>
-        <div id="groupIdle" class="group-idle">
-          <p class="muted tiny">Order together: share a link, friends add dishes that fit everyone's diet and allergens, and only you confirm.</p>
-          <button id="groupStartBtn" type="button" class="btn ghost small wide">👥 Start a group order</button>
-          <div id="groupCreate" class="group-create" hidden>
-            <label class="field compact">
-              <span>Restaurant</span>
-              <select id="groupRestaurant"></select>
-            </label>
-            <div class="group-create-actions">
-              <button id="groupCreateBtn" type="button" class="btn primary small">Create share link</button>
-              <button id="groupCancelBtn" type="button" class="btn ghost small">Cancel</button>
+      <nav class="card side-menu-list" aria-label="App menu">
+        <details class="side-menu" name="sidebar-menu" id="menuCart">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">🛒</span>
+            <span class="side-title">Your cart</span>
+            <span id="cartCount" class="badge">0 items</span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body">
+            <p id="cartRestaurant" class="cart-restaurant" hidden></p>
+            <div id="cart" class="cart-body"></div>
+            <button id="reorderBtn" type="button" class="btn ghost small wide reorder-btn">🔁 My usual — reorder my last meal</button>
+            <div id="cartFooter" class="cart-footer" hidden>
+              <div class="total-row"><span>Total</span><strong id="cartTotal">₹0</strong></div>
+              <button id="reviewBtn" type="button" class="btn primary wide">Review &amp; order in chat</button>
+              <p class="muted tiny center">Genie will show a preview. Reply “yes” to place the order.</p>
             </div>
           </div>
-        </div>
-        <div id="groupPanel" class="group-panel" hidden></div>
-      </section>
+        </details>
 
-      <section class="card insights-card" aria-label="Spending insights">
-        <div class="card-head">
-          <h3>📊 Your spending</h3>
-        </div>
-        <div id="insights" class="insights-body"></div>
-      </section>
+        <details class="side-menu" name="sidebar-menu" id="menuOrders">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">📦</span>
+            <span class="side-title">Orders</span>
+            <span id="ordersCount" class="badge" hidden>0</span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body">
+            <div id="orders" class="orders-body"></div>
+          </div>
+        </details>
 
-      <section class="card orders-card" aria-label="Orders">
-        <div class="card-head">
-          <h3>📦 Orders</h3>
-          <span id="ordersCount" class="badge" hidden>0</span>
-        </div>
-        <div id="orders" class="orders-body"></div>
-      </section>
+        <details class="side-menu" name="sidebar-menu" id="menuFavorites">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">❤️</span>
+            <span class="side-title">Favourites</span>
+            <span id="favCount" class="badge" hidden>0</span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body">
+            <div id="favorites" class="favorites-body"></div>
+          </div>
+        </details>
+
+        <details class="side-menu" name="sidebar-menu" id="menuGroup">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">👥</span>
+            <span class="side-title">Group order</span>
+            <span id="groupBadge" class="badge" hidden></span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body">
+            <div id="groupIdle" class="group-idle">
+              <p class="muted tiny">Order together: share a link, friends add dishes that fit everyone's diet and allergens, and only you confirm.</p>
+              <button id="groupStartBtn" type="button" class="btn ghost small wide">👥 Start a group order</button>
+              <div id="groupCreate" class="group-create" hidden>
+                <label class="field compact">
+                  <span>Restaurant</span>
+                  <select id="groupRestaurant"></select>
+                </label>
+                <div class="group-create-actions">
+                  <button id="groupCreateBtn" type="button" class="btn primary small">Create share link</button>
+                  <button id="groupCancelBtn" type="button" class="btn ghost small">Cancel</button>
+                </div>
+              </div>
+            </div>
+            <div id="groupPanel" class="group-panel" hidden></div>
+          </div>
+        </details>
+
+        <details class="side-menu" name="sidebar-menu" id="menuDiscover">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">⚡</span>
+            <span class="side-title">Quick filters &amp; picks</span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body discover-body">
+            <div class="filter-bar" aria-label="Quick filters">
+              <span class="filter-title">Quick filters</span>
+              <div class="filter-chips" id="filterChips">
+                <button type="button" class="filter-chip" data-filter="budget" aria-pressed="false">💸 Under ₹200</button>
+                <button type="button" class="filter-chip" data-filter="fast" aria-pressed="false">⏱️ Under 30 min</button>
+                <button type="button" class="filter-chip" data-filter="rated" aria-pressed="false">⭐ Rating 4+</button>
+                <button type="button" class="filter-chip" data-filter="spicy" aria-pressed="false">🌶️ Spicy</button>
+              </div>
+            </div>
+            <div class="suggestions-head">
+              <span id="mealLabel" class="meal-label">✨ Suggested for you</span>
+            </div>
+            <div class="suggestions" id="suggestions" aria-label="Quick prompts">
+              <button type="button" class="suggestion" data-prompt="Spicy veg dosa under ₹300">🌶️ Spicy veg dosa under ₹300</button>
+              <button type="button" class="suggestion" data-prompt="Best rated biryani under ₹400">🍛 Best biryani under ₹400</button>
+              <button type="button" class="suggestion" data-prompt="What is in my cart?">🛒 What's in my cart?</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="side-menu" name="sidebar-menu" id="menuInsights">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">📊</span>
+            <span class="side-title">Your spending</span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body">
+            <div id="insights" class="insights-body"></div>
+          </div>
+        </details>
+
+        <details class="side-menu" name="sidebar-menu" id="menuLocation">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">📍</span>
+            <span class="side-title">Location</span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body location-body">
+            <button id="useLocation" type="button" class="btn ghost small wide">📍 Use my location</button>
+            <p class="muted tiny">Matching you to the nearest served city (within 40 km). Changing city clears your cart.</p>
+          </div>
+        </details>
+
+        <details class="side-menu" name="sidebar-menu" id="menuRecovery">
+          <summary class="side-menu-head">
+            <span class="side-icon" aria-hidden="true">🔐</span>
+            <span class="side-title">Password recovery</span>
+            <span id="recoveryBadge" class="badge" hidden>Ready</span>
+            <span class="side-chevron" aria-hidden="true">▾</span>
+          </summary>
+          <div class="side-menu-body recovery-body">
+            <p id="recoveryStatus" class="muted tiny"></p>
+            <button id="recoveryEditBtn" type="button" class="btn ghost small wide">Set recovery question</button>
+            <form id="recoveryForm" class="recovery-form" hidden novalidate>
+              <label class="field compact">
+                <span>Recovery question</span>
+                <select id="rcQuestion">
+                  <option value="">Choose a question…</option>
+                  <option value="pet">What was the name of your first pet?</option>
+                  <option value="birth_city">In which city were you born?</option>
+                  <option value="childhood_nickname">What was your childhood nickname?</option>
+                  <option value="first_car">What was the model of your first car?</option>
+                  <option value="favourite_food">What is your favourite food?</option>
+                </select>
+              </label>
+              <label class="field compact">
+                <span>Answer</span>
+                <input id="rcAnswer" type="text" placeholder="Something only you know" autocomplete="off">
+              </label>
+              <label class="field compact">
+                <span>Current password</span>
+                <input id="rcPassword" type="password" placeholder="Confirm it's you" autocomplete="current-password">
+              </label>
+              <p id="rcError" class="form-error" role="alert"></p>
+              <div class="profile-form-actions">
+                <button id="rcSaveBtn" type="submit" class="btn primary small">Save</button>
+                <button id="rcCancelBtn" type="button" class="btn ghost small">Cancel</button>
+              </div>
+              <p class="muted tiny">Used if you forget your password — no OTP or email needed. Changing it needs your current password.</p>
+            </form>
+          </div>
+        </details>
+      </nav>
     </aside>
   </section>
 </main>

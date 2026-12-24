@@ -176,7 +176,17 @@ async def signup(request: Request):
             raise ShopError("need a valid email and a password of 8+ characters")
         if db.one("SELECT 1 FROM users WHERE email=?", email):
             raise ShopError("email already registered")
-        return {"token": auth.issue_token(auth.create_user(body, email, password))}
+        recovery = None
+        if body.get("security_question") not in (None, "") or body.get("security_answer") not in (None, ""):
+            recovery = auth.validate_recovery(body.get("security_question"), body.get("security_answer"))
+        user_id = auth.create_user(body, email, password)
+        if recovery:
+            try:
+                auth.set_recovery(user_id, *recovery)
+            except Exception:
+                db.run("DELETE FROM users WHERE id=?", user_id)
+                raise
+        return {"token": auth.issue_token(user_id)}
     return await _json(request, handle)
 
 

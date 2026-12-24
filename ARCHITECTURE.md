@@ -85,6 +85,20 @@
 - **Password-only auth:** signup and login return a normal bearer token directly. OTP codes,
   email sending and demo UPI payments were removed, along with their routes, tables and env
   variables; `/api/eval/token` and all 8 MCP tools need no account or payment.
+- **Forgot password without OTP:** `password_recovery(user_id, question, answer_hash, failures,
+  locked_until)` stores a fixed-list security question and a salted scrypt hash of the normalised
+  answer. Signup captures it (optional at the API level for eval/test accounts, required in the
+  signup UI); `POST /api/security/question` sets/changes it from a signed-in session and requires
+  the current password. `POST /api/forgot/question` returns the question for an email;
+  `POST /api/forgot/reset` verifies the answer, re-hashes the new password, resets the counters
+  and deletes all of the user's tokens so every old session is signed out. Five wrong answers
+  lock recovery for 15 minutes. No OTP, email sender or external service is involved.
+- **Chat layout and app-style sidebar:** the chat card contains only the header, scrollable
+  messages, composer and footer, so it fills the viewport height. The sidebar is an app-style
+  account header plus a card of collapsible `<details>` menu rows (cart, orders, favourites,
+  group order, quick filters & picks, spending, location, password recovery). Clicking a row
+  opens it like a mobile app menu and closes the others; quick filters and suggested food cards
+  live inside their own menu row and add their results to the chat.
 - **Remote evals:** `evals/run.py` can run the same 40 intents over the public HTTP API
   (`EVAL_BASE_URL`) without local app keys or DB; in that mode the high-value second confirmation
   is judged from the server-side cart total. README records the real run results.
@@ -100,7 +114,9 @@
   (browser location updates lat/lng when the user opts in).
 - Group panels refresh by polling every 12 seconds (no websocket/SSE for group state), and
   expired/confirmed group rows are kept for history rather than deleted.
-- Password-only accounts have no email verification, logout-everywhere or password reset; the
-  password is stored as a salted scrypt hash and tokens are stored hashed.
+- Password-only accounts have no email verification or logout-everywhere button; passwords and
+  recovery answers are stored as salted scrypt hashes and tokens are stored hashed. Forgot
+  password relies on the recovery question the user set at signup or in the sidebar; accounts
+  created before that feature must log in once to set a question.
 - Favourites are stored as dish ids only; they never place orders or reserve stock. Bill split
   shares are informational and no payment is collected anywhere in the app.

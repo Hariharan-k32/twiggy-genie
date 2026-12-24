@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS favorites(user_id INT, dish_id TEXT, created_at REAL,
   PRIMARY KEY(user_id, dish_id));
 CREATE TABLE IF NOT EXISTS order_ratings(order_id INT PRIMARY KEY, user_id INT, stars INT,
   note TEXT, created_at REAL);
+CREATE TABLE IF NOT EXISTS password_recovery(user_id INT PRIMARY KEY, question TEXT,
+  answer_hash TEXT, failures INT DEFAULT 0, locked_until REAL);
 """
 
 PG_SCHEMA = """
@@ -64,6 +66,8 @@ CREATE TABLE IF NOT EXISTS favorites(user_id INT, dish_id TEXT, created_at DOUBL
   PRIMARY KEY(user_id, dish_id));
 CREATE TABLE IF NOT EXISTS order_ratings(order_id INT PRIMARY KEY, user_id INT, stars INT,
   note TEXT, created_at DOUBLE PRECISION);
+CREATE TABLE IF NOT EXISTS password_recovery(user_id INT PRIMARY KEY, question TEXT,
+  answer_hash TEXT, failures INT DEFAULT 0, locked_until DOUBLE PRECISION);
 """
 
 if IS_POSTGRES:
