@@ -663,6 +663,44 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .md-bullet { display: flex; gap: 8px; }
 .md-dot { color: var(--brand); font-weight: 700; flex-shrink: 0; }
 .md-gap { height: 8px; }
+.md-heading { font-weight: 700; }
+.md-heading:not(:first-child) { margin-top: 6px; }
+.md-table-wrap {
+  margin: 8px 0;
+  max-width: 100%;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.md-table-wrap:first-child { margin-top: 0; }
+.md-table-wrap:last-child { margin-bottom: 0; }
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.md-table th, .md-table td {
+  padding: 7px 10px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.md-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.md-table tbody tr:last-child td { border-bottom: none; }
 
 /* Tool trace */
 .trace {

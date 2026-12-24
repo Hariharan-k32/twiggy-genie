@@ -1712,20 +1712,87 @@ function inlineText(parent, text) {
   if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
 }
 
+function splitTableRow(line) {
+  let text = line.trim();
+  if (text.startsWith("|")) text = text.slice(1);
+  if (text.endsWith("|")) text = text.slice(0, -1);
+  return text.split("|").map((cell) => cell.trim());
+}
+
+function isTableSeparator(line) {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|") || !trimmed.includes("-")) return false;
+  const cells = splitTableRow(trimmed);
+  return cells.length > 0 && cells.every((cell) => /^:?-{2,}:?$/.test(cell));
+}
+
+function appendTable(container, lines, start) {
+  const head = splitTableRow(lines[start]);
+  const wrap = el("div", "md-table-wrap");
+  const table = document.createElement("table");
+  table.className = "md-table";
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  head.forEach((cell) => {
+    const th = document.createElement("th");
+    inlineText(th, cell);
+    headRow.append(th);
+  });
+  thead.append(headRow);
+  table.append(thead);
+  const tbody = document.createElement("tbody");
+  let cursor = start + 2;
+  while (cursor < lines.length) {
+    const rowText = lines[cursor].trim();
+    if (!rowText || !rowText.includes("|") || isTableSeparator(rowText)) break;
+    const cells = splitTableRow(rowText);
+    const row = document.createElement("tr");
+    head.forEach((_, column) => {
+      const cell = document.createElement("td");
+      inlineText(cell, cells[column] || "");
+      row.append(cell);
+    });
+    tbody.append(row);
+    cursor += 1;
+  }
+  if (tbody.children.length) table.append(tbody);
+  wrap.append(table);
+  container.append(wrap);
+  return cursor;
+}
+
 function renderRich(container, text) {
   container.textContent = "";
   const lines = String(text).replace(/\r/g, "").split("\n");
   let lastWasGap = false;
-  lines.forEach((raw, index) => {
+  for (let index = 0; index < lines.length; index += 1) {
+    const raw = lines[index];
     const trimmed = raw.trim();
     if (!trimmed) {
       if (!lastWasGap && index > 0 && index < lines.length - 1) {
         container.append(el("div", "md-gap"));
         lastWasGap = true;
       }
-      return;
+      continue;
+    }
+    // Models occasionally answer with a Markdown table; render it as a compact,
+    // scrollable table instead of showing raw pipe characters in the bubble.
+    if (index + 1 < lines.length && raw.includes("|") && isTableSeparator(lines[index + 1])) {
+      const head = splitTableRow(raw);
+      if (head.length >= 2) {
+        lastWasGap = false;
+        index = appendTable(container, lines, index) - 1;
+        continue;
+      }
     }
     lastWasGap = false;
+    const heading = /^#{1,6}\s+/.exec(trimmed);
+    if (heading) {
+      const row = el("div", "md-heading");
+      inlineText(row, trimmed.slice(heading[0].length));
+      container.append(row);
+      continue;
+    }
     const bullet = /^[•\-*]\s+/.exec(trimmed);
     if (bullet) {
       const row = el("div", "md-bullet");
@@ -1739,7 +1806,7 @@ function renderRich(container, text) {
       inlineText(row, raw);
       container.append(row);
     }
-  });
+  }
 }
 
 function addUserMessage(text) {

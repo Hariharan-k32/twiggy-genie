@@ -122,7 +122,10 @@
   old lines with explicit `add_to_cart` mode `set` quantity 0 calls and retries the add,
   emitting a `cart_swap` notice; if clearing fails the original error stands. The web Add
   button offers a confirmation and calls `POST /api/cart/replace`, which runs the same `_blocked`
-  safety checks before touching the old cart. No MCP tool schema or output changes.
+  safety checks before touching the old cart. The prompt tells Genie to keep replies to two
+  short sentences, not to repeat card dishes/restaurants, and never to write Markdown tables;
+  `renderRich` in `web/app.js` still parses any Markdown table into a small scrollable DOM table
+  instead of showing raw pipes. No MCP tool schema or output changes.
 - **Premium local-only design:** the login hero and app shell use a warm editorial design system
   (serif display headings, glass surfaces, local gradients and shadows) with light/dark themes,
   responsive layouts and a six-city showcase, all from `web/style.css` with no external assets,

@@ -10,7 +10,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from app import auth, db, shop
+from app import agent, auth, db, shop
 from app.images import IMAGE_FILES, PLACEHOLDER, dish_image, restaurant_image
 from app.security import HEADERS
 from app.web import image_file
@@ -144,6 +144,21 @@ def test_app_labels_images_as_representative_and_falls_back_to_placeholder():
     assert "img.addEventListener(\"error\"" in script
     assert "food-add" in script and "food-card" in script
     assert "innerHTML =" not in script
+
+
+def test_chat_bubble_renders_tables_and_prompt_forbids_them():
+    script = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT / "web" / "style.css").read_text(encoding="utf-8")
+    # If a model ignores the prompt, Markdown tables still render as real tables
+    # (built with DOM nodes, no innerHTML) instead of raw pipe characters.
+    assert "function appendTable(" in script and "md-table-wrap" in script
+    assert "isTableSeparator(lines[index + 1])" in script
+    assert "innerHTML =" not in script and "innerHTML=" not in script
+    assert ".md-table-wrap" in css and ".md-table {" in css
+    # And the prompt tells Genie to keep replies short and rely on the dish cards.
+    assert "Never write Markdown tables" in agent.PROMPT
+    assert "Do not repeat the card contents" in agent.PROMPT
+    assert "search_restaurants and get_menu" in agent.PROMPT
 
 
 def test_local_image_route_serves_only_known_safe_files():
