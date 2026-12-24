@@ -8,6 +8,7 @@ from pathlib import Path
 os.environ.setdefault("DB_PATH", ":memory:")
 
 from types import SimpleNamespace
+import pytest
 from starlette.testclient import TestClient
 
 from app import agent, auth, db, server, shop
@@ -266,6 +267,86 @@ def test_run_turn_recovers_from_restaurant_cart_conflict(monkeypatch):
     assert any("cart_replaced_from" in m["content"] for m in seen)
     assert any(event["type"] == "cart" and [i["dish_id"] for i in event["cart"]["items"]] == [second["dish_id"]]
                for event in events)
+
+
+def test_rate_limited_turn_rolls_back_pending_budget_and_message(monkeypatch):
+    import asyncio
+
+    user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
+                             "city": "Bengaluru", "budget": 500},
+                            email="busy-agent@example.com")
+    token = auth.issue_token(user)
+    agent.sessions.pop(user, None)
+    mcp = LocalMCP(user)
+    monkeypatch.setattr(agent, "mcp_session", lambda _token: _session(mcp))
+    state = agent.new_session()
+    old_pending = {"confirmation_id": "cnf_keep", "total": 450,
+                   "needs_high_value_confirmation": False, "items": [],
+                   "eta_minutes": 25, "over_default_budget": False}
+    state["pending"] = old_pending
+    state["budget"] = 500
+    state["messages"] = [{"role": "user", "content": "hi"},
+                         {"role": "assistant", "content": "hello"}]
+    agent.sessions[user] = state
+
+    async def busy_chat(messages, tools, on_text):
+        await on_text("Looking that up")
+        raise agent.llm.ModelBusy("rate limited")
+
+    monkeypatch.setattr(agent.llm, "chat", busy_chat)
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    with pytest.raises(agent.llm.ModelBusy):
+        asyncio.run(agent.run_turn(token, user, "something under 350", emit))
+    assert state["pending"] is old_pending
+    assert state["budget"] == 500
+    assert state["messages"] == [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": "something under 350"},
+        {"role": "assistant", "content": "Looking that up"},
+    ]
+
+    async def silent_busy_chat(messages, tools, on_text):
+        raise agent.llm.ModelBusy("still rate limited")
+
+    monkeypatch.setattr(agent.llm, "chat", silent_busy_chat)
+    with pytest.raises(agent.llm.ModelBusy):
+        asyncio.run(agent.run_turn(token, user, "another under 300", emit))
+    assert state["messages"][:2] == [{"role": "user", "content": "hi"},
+                                     {"role": "assistant", "content": "hello"}]
+    assert all("another under 300" not in m["content"] for m in state["messages"][2:])
+    assert state["pending"] is old_pending
+    assert state["budget"] == 500
+
+
+def test_chat_endpoint_reports_busy_without_generic_error(monkeypatch):
+    user = auth.create_user({"diet": "veg", "allergens": [],
+                             "city": "Bengaluru", "budget": 500},
+                            email="busy-web@example.com")
+    token = auth.issue_token(user)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    async def busy(*args, **kwargs):
+        raise agent.llm.ModelBusy("model API is rate limited")
+
+    monkeypatch.setattr(agent, "run_turn", busy)
+    response = client.post("/api/chat", headers=headers, json={"message": "hi"})
+    assert response.status_code == 200
+    assert "busy" in response.text.lower()
+    assert "Something went wrong" not in response.text
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("secret internal detail")
+
+    monkeypatch.setattr(agent, "run_turn", broken)
+    response = client.post("/api/chat", headers=headers, json={"message": "hi"})
+    assert response.status_code == 200
+    assert "Something went wrong" in response.text
+    assert "secret internal detail" not in response.text
 
 
 @asynccontextmanager

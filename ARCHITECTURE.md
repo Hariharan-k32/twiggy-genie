@@ -11,7 +11,7 @@
 | app/shop.py | search, cart, preview, order, tracking, location, reorder, meal picks, quick filters, favourites, ratings, insights, profile updates, group orders |
 | app/server.py | 8 MCP tools, typed schemas, password signup/login endpoints (MCP contracts unchanged) |
 | app/agent.py | model loop and the confirmation gate |
-| app/llm.py | streaming OpenAI-compatible client with 429 model fallback |
+| app/llm.py | streaming OpenAI-compatible client with per-model 429 cooldowns, fallback chain and retry budget |
 | app/web.py, web/ | chat UI, cart, food cards, favourites, insights, profile editor, location button, filters, group panel with bill split, live tracking, order ratings |
 | app/db.py | SQLite locally / Postgres in production, schema and query API |
 | app/security.py | rate limits, size limit, security headers (strict CSP unchanged) |
@@ -103,6 +103,17 @@
   emails get the same start response as known ones. A successful reset re-hashes the new password
   and deletes all of the user's tokens so every old session is signed out. No recovery question
   or PIN is set up in advance.
+- **Model rate limits:** `app/llm.py` tries the primary model then each comma-separated
+  fallback model. A 429 records a per-model cooldown from `Retry-After` or the exhausted
+  request/token reset headers, so a daily quota exhaustion skips straight to the next model
+  instead of retrying the exhausted one; transient 429/5xx/timeouts retry within
+  `LLM_RETRY_BUDGET` (10s), then raise `ModelBusy`. `app/web.py` turns `ModelBusy` into a
+  short "Genie is a little busy" chat message (the generic "Something went wrong" is only
+  for unexpected errors), and `app/agent.py` rolls back a failed turn's user message,
+  budget change and pending confirmation so the user can simply retry. Chat history sent to
+  the model is capped (last 10 messages, 600 chars each) to keep requests small. The prompt
+  also forbids offering anything outside the fixed diet/allergen profile and tells the model
+  to search immediately instead of wasting calls on clarifying questions.
 - **Genie menu cards and cart switching:** `app/agent.py` converts `search_restaurants` and
   `get_menu` results into a safe `cards` SSE event containing only display fields
   (id, name, price, restaurant, rating, spice, eta, veg type, local image path) and the chat

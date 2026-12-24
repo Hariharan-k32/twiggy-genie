@@ -11,7 +11,8 @@ Food ordering over MCP: commerce backend, MCP server at `/mcp`, and the Genie we
 |---|---|
 | LLM_BASE_URL | https://api.groq.com/openai/v1 |
 | LLM_MODEL | openai/gpt-oss-120b (check your provider still offers it) |
-| LLM_FALLBACK_MODEL | openai/gpt-oss-20b (used automatically when the primary model returns 429) |
+| LLM_FALLBACK_MODEL | openai/gpt-oss-20b,qwen/qwen3.8-27b (comma-separated fallbacks tried in order when a model returns 429 or is unavailable; each model's quota is cooled down using its Retry-After/reset headers) |
+| LLM_RETRY_BUDGET | 10 (seconds a single chat reply may wait for busy models before saying Genie is busy; the pending preview is kept so retrying works) |
 | BASE_URL | http://localhost:8000 (set to the public URL when deployed) |
 | DB_PATH | genie.db |
 | ENFORCE_HOURS | unset (set 1 to close restaurants outside opening hours) |

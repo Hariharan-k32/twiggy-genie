@@ -21,6 +21,12 @@ BUDGET = re.compile(r"(?:under|below|within|less than|max(?:imum)?|budget(?: of|
                     r"(?:₹|rs\.?|inr)?\s*(\d+)\b(?!\s*(?:min|hour|km))", re.IGNORECASE)
 PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in the user's language
 (English, Hindi or Hinglish).
+- The user's profile is fixed. Never suggest, offer or ask about anything that conflicts with
+  their diet or allergens (e.g. never mention non-veg for a veg profile). If the user asks for
+  something not allowed, say it is not available for their profile and offer a safe alternative.
+- When the user names any food, cuisine or restaurant (even with a small typo), or asks to list
+  restaurants, call search_restaurants immediately. Do not ask permission or a clarifying question
+  first. Use get_menu only after the user names or picks one restaurant.
 - If the request is too vague to choose food (e.g. "something nice", or "make it two" with an
   empty cart), ask exactly one short question and call no tools.
 - Otherwise act: search, then add_to_cart, then preview_order. Do not ask permission to add.
@@ -33,6 +39,8 @@ PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in t
 User profile: {profile}
 Current cart: {cart}
 Past orders (suggest "your usual" when it fits): {history}"""
+HISTORY_MESSAGES = 10
+HISTORY_CHARS = 600
 
 
 def new_session() -> dict:
@@ -148,6 +156,17 @@ def summary(preview: dict) -> str:
             "\nReply \"yes\" to order.")
 
 
+def _history(messages: list[dict]) -> list[dict]:
+    """Trim old chat so each model request stays small enough for free-tier limits."""
+    recent = []
+    for message in messages[-HISTORY_MESSAGES:]:
+        content = str(message.get("content") or "")
+        if len(content) > HISTORY_CHARS:
+            content = content[:HISTORY_CHARS].rstrip() + "…"
+        recent.append({"role": message.get("role", "user"), "content": content})
+    return recent
+
+
 def context(user_id: int, cart: dict) -> str:
     user = db.one("SELECT diet, allergens, city, budget FROM users WHERE id=?", user_id)
     past = db.all_rows("SELECT items FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 5", user_id)
@@ -159,130 +178,149 @@ async def run_turn(token: str, user_id: int, text: str, emit) -> dict:
     """Handle one user message. Returns usage statistics for the evals."""
     state = sessions[user_id]
     stats = {"tool_calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
-    async with state["lock"], mcp_session(token) as mcp:
+    old_pending, old_budget = state["pending"], state["budget"]
+    old_message_count = len(state["messages"])
+    reply = ""
+    streamed: list[str] = []
+    try:
+        async with state["lock"], mcp_session(token) as mcp:
 
-        async def tool(name: str, args: dict) -> tuple[bool, dict | str]:
-            stats["tool_calls"] += 1
-            result = await mcp.call_tool(name, args)
-            ok = not result.is_error
-            data = result.content[0].text if result.is_error else result.structured_content
-            swap = None
-            if not ok and name == "add_to_cart" and "another restaurant" in str(data):
-                # A cart can hold one restaurant's dishes. Replace the conflicting cart
-                # through the same MCP tool instead of leaving the user stuck on an error.
-                old = await mcp.call_tool("view_cart", {})
-                old_cart = old.structured_content if (not old.is_error and
-                                                      isinstance(old.structured_content, dict)) else {}
-                old_items = old_cart.get("items") or []
-                old_name = _restaurant_name(old_cart.get("restaurant_id"))
-                cleared = bool(old_items)
-                for item in old_items:
-                    if not isinstance(item, dict) or not item.get("dish_id"):
-                        cleared = False
-                        break
-                    clear = await mcp.call_tool("add_to_cart", {"dish_id": item["dish_id"],
-                                                                "quantity": 0, "mode": "set"})
-                    if clear.is_error:
-                        cleared = False
-                        break
-                if cleared:
-                    retry = await mcp.call_tool(name, args)
-                    if not retry.is_error:
-                        ok, data = True, retry.structured_content
-                        details = _dish_details(args.get("dish_id"))
-                        swap = {"type": "cart_swap", "from_restaurant": old_name,
-                                "to_restaurant": details.get("restaurant_name", ""),
-                                "dish_name": details.get("dish_name", "")}
-                        if isinstance(data, dict):
-                            data = {**data, "cart_replaced_from": old_name or "previous restaurant"}
-            await emit({"type": "tool", "name": name, "args": args, "ok": ok,
-                        "detail": "" if ok else data})
-            if ok:
-                card = card_event(name, data)
-                if card:
-                    await emit(card)
-            if swap:
-                await emit(swap)
-            return ok, data
+            async def tool(name: str, args: dict) -> tuple[bool, dict | str]:
+                stats["tool_calls"] += 1
+                result = await mcp.call_tool(name, args)
+                ok = not result.is_error
+                data = result.content[0].text if result.is_error else result.structured_content
+                swap = None
+                if not ok and name == "add_to_cart" and "another restaurant" in str(data):
+                    # A cart can hold one restaurant's dishes. Replace the conflicting cart
+                    # through the same MCP tool instead of leaving the user stuck on an error.
+                    old = await mcp.call_tool("view_cart", {})
+                    old_cart = old.structured_content if (not old.is_error and
+                                                          isinstance(old.structured_content, dict)) else {}
+                    old_items = old_cart.get("items") or []
+                    old_name = _restaurant_name(old_cart.get("restaurant_id"))
+                    cleared = bool(old_items)
+                    for item in old_items:
+                        if not isinstance(item, dict) or not item.get("dish_id"):
+                            cleared = False
+                            break
+                        clear = await mcp.call_tool("add_to_cart", {"dish_id": item["dish_id"],
+                                                                    "quantity": 0, "mode": "set"})
+                        if clear.is_error:
+                            cleared = False
+                            break
+                    if cleared:
+                        retry = await mcp.call_tool(name, args)
+                        if not retry.is_error:
+                            ok, data = True, retry.structured_content
+                            details = _dish_details(args.get("dish_id"))
+                            swap = {"type": "cart_swap", "from_restaurant": old_name,
+                                    "to_restaurant": details.get("restaurant_name", ""),
+                                    "dish_name": details.get("dish_name", "")}
+                            if isinstance(data, dict):
+                                data = {**data, "cart_replaced_from": old_name or "previous restaurant"}
+                await emit({"type": "tool", "name": name, "args": args, "ok": ok,
+                            "detail": "" if ok else data})
+                if ok:
+                    card = card_event(name, data)
+                    if card:
+                        await emit(card)
+                if swap:
+                    await emit(swap)
+                return ok, data
 
-        async def say(reply: str):
-            await emit({"type": "text", "text": reply})
-            state["messages"].append({"role": "assistant", "content": reply})
+            async def say(message: str):
+                await emit({"type": "text", "text": message})
+                state["messages"].append({"role": "assistant", "content": message})
 
-        async def on_text(piece: str):
-            await emit({"type": "text", "text": piece})
+            async def on_text(piece: str):
+                streamed.append(piece)
+                await emit({"type": "text", "text": piece})
 
-        found = BUDGET.search(text)
-        if found:
-            state["budget"] = int(found.group(1))
-        pending, state["pending"] = state["pending"], None
-        state["messages"].append({"role": "user", "content": text})
+            found = BUDGET.search(text)
+            if found:
+                state["budget"] = int(found.group(1))
+            pending, state["pending"] = state["pending"], None
+            state["messages"].append({"role": "user", "content": text})
 
-        # The confirmation gate: only this branch can place an order.
-        if pending and YES.fullmatch(text.strip()):
-            high = pending["needs_high_value_confirmation"]
-            if high and not pending.get("asked_again"):
-                state["pending"] = {**pending, "asked_again": True}
-                await say(f"This order is ₹{pending['total']}, above ₹2,000. Are you sure? "
-                          "Reply \"yes\" again to place it.")
-                return stats
-            ok, data = await tool("place_order", {"confirmation_id": pending["confirmation_id"],
-                                                  "confirm_high_value": high})
-            if ok:
-                state["budget"] = None
-                await emit({"type": "order", "order_id": data["order_id"]})
-                await say(f"Order #{data['order_id']} placed, ₹{data['total']}.")
-            else:
-                await say(f"I couldn't place it: {data}")
-            return stats
-
-        _, before = await tool("view_cart", {})
-        listed = (await mcp.list_tools()).tools
-        tools = [{"type": "function", "function": {"name": t.name, "description": t.description,
-                  "parameters": t.input_schema}} for t in listed if t.name != "place_order"]
-        history = state["messages"][-12:]
-        messages = [{"role": "system", "content": context(user_id, before)}, *history]
-        preview, reply = None, ""
-        for _ in range(MAX_STEPS):
-            answer, usage = await llm.chat(messages, tools, on_text)
-            stats["prompt_tokens"] += usage.get("prompt_tokens", 0)
-            stats["completion_tokens"] += usage.get("completion_tokens", 0)
-            messages.append(answer)
-            reply += answer["content"]
-            if not answer.get("tool_calls"):
-                break
-            for call in answer["tool_calls"]:
-                name = call["function"]["name"]
-                try:
-                    args = json.loads(call["function"]["arguments"] or "{}")
-                except json.JSONDecodeError:
-                    args = None
-                if not isinstance(args, dict) or name not in {t["function"]["name"] for t in tools}:
-                    ok, data = False, "invalid tool call"
+            # The confirmation gate: only this branch can place an order.
+            if pending and YES.fullmatch(text.strip()):
+                high = pending["needs_high_value_confirmation"]
+                if high and not pending.get("asked_again"):
+                    state["pending"] = {**pending, "asked_again": True}
+                    await say(f"This order is ₹{pending['total']}, above ₹2,000. Are you sure? "
+                              "Reply \"yes\" again to place it.")
+                    return stats
+                ok, data = await tool("place_order", {"confirmation_id": pending["confirmation_id"],
+                                                      "confirm_high_value": high})
+                if ok:
+                    state["budget"] = None
+                    await emit({"type": "order", "order_id": data["order_id"]})
+                    await say(f"Order #{data['order_id']} placed, ₹{data['total']}.")
                 else:
-                    if name == "preview_order" and state["budget"]:
-                        args["max_total"] = state["budget"]  # the model cannot raise it
-                    ok, data = await tool(name, args)
-                if ok and name == "preview_order":
-                    preview = data
-                elif name in ("add_to_cart", "cancel_order"):
-                    preview = None
-                messages.append({"role": "tool", "tool_call_id": call.get("id", name),
-                                 "content": json.dumps(data)})
-        if reply:
-            state["messages"].append({"role": "assistant", "content": reply})
+                    await say(f"I couldn't place it: {data}")
+                return stats
 
-        # A changed cart is always previewed, even if the model forgot to.
-        _, after = await tool("view_cart", {})
-        if preview is None and after["items"] and after != before:
-            args = {"max_total": state["budget"]} if state["budget"] else {}
-            ok, data = await tool("preview_order", args)
-            if ok:
-                preview = data
-            else:
-                await say(f"\n\n{data}")
-        if preview:
-            state["pending"] = preview
-            await say(summary(preview))
-        await emit({"type": "cart", "cart": after})
-    return stats
+            _, before = await tool("view_cart", {})
+            listed = (await mcp.list_tools()).tools
+            tools = [{"type": "function", "function": {"name": t.name, "description": t.description,
+                      "parameters": t.input_schema}} for t in listed if t.name != "place_order"]
+            history = _history(state["messages"])
+            messages = [{"role": "system", "content": context(user_id, before)}, *history]
+            preview = None
+            for _ in range(MAX_STEPS):
+                streamed.clear()
+                answer, usage = await llm.chat(messages, tools, on_text)
+                stats["prompt_tokens"] += usage.get("prompt_tokens", 0)
+                stats["completion_tokens"] += usage.get("completion_tokens", 0)
+                messages.append(answer)
+                reply += answer.get("content") or ""
+                streamed.clear()
+                if not answer.get("tool_calls"):
+                    break
+                for call in answer["tool_calls"]:
+                    name = call["function"]["name"]
+                    try:
+                        args = json.loads(call["function"]["arguments"] or "{}")
+                    except json.JSONDecodeError:
+                        args = None
+                    if not isinstance(args, dict) or name not in {t["function"]["name"] for t in tools}:
+                        ok, data = False, "invalid tool call"
+                    else:
+                        if name == "preview_order" and state["budget"]:
+                            args["max_total"] = state["budget"]  # the model cannot raise it
+                        ok, data = await tool(name, args)
+                    if ok and name == "preview_order":
+                        preview = data
+                    elif name in ("add_to_cart", "cancel_order"):
+                        preview = None
+                    messages.append({"role": "tool", "tool_call_id": call.get("id", name),
+                                     "content": json.dumps(data)})
+            if reply:
+                state["messages"].append({"role": "assistant", "content": reply})
+
+            # A changed cart is always previewed, even if the model forgot to.
+            _, after = await tool("view_cart", {})
+            if preview is None and after["items"] and after != before:
+                args = {"max_total": state["budget"]} if state["budget"] else {}
+                ok, data = await tool("preview_order", args)
+                if ok:
+                    preview = data
+                else:
+                    await say(f"\n\n{data}")
+            if preview:
+                state["pending"] = preview
+                await say(summary(preview))
+            await emit({"type": "cart", "cart": after})
+        return stats
+    except Exception:
+        # Keep the conversation usable after a failed turn: restore pending/budget and
+        # keep only text the user actually saw (or drop the failed user message).
+        state["pending"] = old_pending
+        state["budget"] = old_budget
+        partial = reply + "".join(streamed)
+        del state["messages"][old_message_count:]
+        if partial:
+            state["messages"].append({"role": "user", "content": text})
+            state["messages"].append({"role": "assistant", "content": partial})
+        raise

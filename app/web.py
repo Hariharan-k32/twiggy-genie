@@ -9,6 +9,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 
 from app import agent, auth, db, shop
 from app.images import IMAGE_FILES
+from app.llm import ModelBusy
 from app.rules import ShopError
 
 WEB = Path(__file__).resolve().parent.parent / "web"
@@ -467,6 +468,10 @@ async def chat(request: Request):
     async def work():
         try:
             await agent.run_turn(token, user_id, text, queue.put)
+        except ModelBusy:  # every model is rate limited; retrying later will work
+            print("chat busy: model API rate limited or unavailable")
+            await queue.put({"type": "text",
+                             "text": "Genie is a little busy right now — please try again in a few seconds."})
         except Exception as error:  # log it; never send internals to the browser
             print("chat failed:", repr(error))
             await queue.put({"type": "text", "text": "Something went wrong. Please try again."})
