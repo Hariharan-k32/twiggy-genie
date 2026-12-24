@@ -266,6 +266,22 @@ async def cart_item(request: Request):
     return JSONResponse(cart_with_restaurant(user_id))
 
 
+async def cart_replace(request: Request):
+    """Start a fresh cart with one dish after the user confirms replacing another
+    restaurant's cart. Same safety checks as /api/cart/item; MCP rules stay unchanged."""
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        body = await request.json()
+        shop.replace_cart(user_id, str(body["dish_id"]), int(body.get("quantity", 1)))
+    except ShopError as error:
+        return JSONResponse({"error": str(error)}, 400)
+    except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
+        return JSONResponse({"error": "bad request"}, 400)
+    return JSONResponse(cart_with_restaurant(user_id))
+
+
 async def orders(request: Request):
     _, user_id = bearer(request)
     if user_id is None:
@@ -360,7 +376,7 @@ async def forgot_start(request: Request):
     """Start a password reset from the login page.
 
     When an email provider is configured, a 6-digit code is emailed (OTP-level reset).
-    Otherwise the user verifies the delivery address saved at signup, so existing
+    Otherwise the user verifies the saved city and delivery address, so existing
     accounts work without any pre-set recovery question."""
     try:
         body = await request.json()
@@ -401,7 +417,7 @@ async def forgot_resend(request: Request):
 
 
 async def forgot_reset(request: Request):
-    """Set a new password after verifying the emailed code or the saved address.
+    """Set a new password after verifying the emailed code or the saved city and address.
     A successful reset signs out every existing session."""
     try:
         body = await request.json()
@@ -415,7 +431,7 @@ async def forgot_reset(request: Request):
             if not valid_email(email):
                 raise ShopError("enter a valid email address")
             result = auth.reset_with_address(email, body.get("address"),
-                                             body.get("new_password"))
+                                             body.get("new_password"), body.get("city"))
     except auth.ResetError as error:
         headers = {"Retry-After": str(error.retry_after)} if error.retry_after else None
         return JSONResponse({"error": str(error)}, error.status_code, headers=headers)
@@ -495,6 +511,7 @@ def register(mcp) -> None:
     mcp.custom_route("/api/location", methods=["POST"])(location)
     mcp.custom_route("/api/cart", methods=["GET"])(cart)
     mcp.custom_route("/api/cart/item", methods=["POST"])(cart_item)
+    mcp.custom_route("/api/cart/replace", methods=["POST"])(cart_replace)
     mcp.custom_route("/api/reorder", methods=["POST"])(reorder)
     mcp.custom_route("/api/suggestions", methods=["GET"])(suggestions)
     mcp.custom_route("/api/filters", methods=["GET"])(filters)

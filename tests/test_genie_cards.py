@@ -1,0 +1,273 @@
+"""Tests for Genie menu cards in chat, one-restaurant cart switching, and API safety."""
+import json
+import os
+from collections import deque
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+os.environ.setdefault("DB_PATH", ":memory:")
+
+from types import SimpleNamespace
+from starlette.testclient import TestClient
+
+from app import agent, auth, db, server, shop
+from app.images import dish_image
+from app.rules import ShopError
+
+ROOT = Path(__file__).resolve().parent.parent
+db.init()
+client = TestClient(server.app)
+
+
+def open_restaurant_dishes():
+    """Return two safe dishes from two different open Bengaluru restaurants."""
+    rows = db.all_rows(
+        "SELECT d.id dish_id, d.name dish_name, r.id restaurant_id, r.name restaurant_name "
+        "FROM dishes d JOIN restaurants r ON r.id=d.restaurant_id "
+        "WHERE r.city='Bengaluru' AND r.is_open=1 AND d.veg_type='nonveg' "
+        "AND d.allergens='[]' ORDER BY r.id, d.id")
+    first = rows[0]
+    second = next(row for row in rows if row["restaurant_id"] != first["restaurant_id"])
+    return first, second
+
+
+def test_card_event_sanitises_search_and_menu_results(monkeypatch):
+    user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
+                             "city": "Bengaluru", "budget": 500})
+    found = shop.search(user, limit=5)
+    # The real MCP client wraps a top-level list result under "result".
+    event = agent.card_event("search_restaurants", {"result": found})
+    assert event["type"] == "cards"
+    assert event["title"] and event["subtitle"]
+    assert 1 <= len(event["dishes"]) <= 6
+    for card in event["dishes"]:
+        assert set(card) == {"dish_id", "name", "price", "restaurant", "rating",
+                             "spice_level", "veg_type", "eta_minutes", "image"}
+        assert card["image"] == dish_image(card["name"], card["veg_type"])
+        assert (ROOT / "web" / card["image"].lstrip("/")).is_file()
+        assert card["restaurant"]
+        assert "allergens" not in card
+    ratings = [card["rating"] for card in event["dishes"]]
+    assert ratings == sorted(ratings, reverse=True)
+
+    restaurant = found[0]
+    menu = shop.menu(user, restaurant["restaurant_id"])
+    menu_event = agent.card_event("get_menu", menu)
+    assert menu_event["type"] == "cards"
+    assert restaurant["name"] in menu_event["title"]
+    assert 1 <= len(menu_event["dishes"]) <= 8
+    assert all(card["restaurant"] == restaurant["name"] for card in menu_event["dishes"])
+    assert agent.card_event("search_restaurants", {"result": []}) is None
+    assert agent.card_event("get_menu", {"name": "Empty", "dishes": []}) is None
+    assert agent.card_event("view_cart", {"items": []}) is None
+
+
+def test_replace_cart_switches_restaurant_only_when_safe():
+    user = auth.create_user({"diet": "nonveg", "allergens": [],
+                             "city": "Bengaluru", "budget": 500})
+    first, second = open_restaurant_dishes()
+    shop.add_to_cart(user, first["dish_id"])
+    try:
+        shop.add_to_cart(user, second["dish_id"])
+    except ShopError as error:
+        assert "another restaurant's dishes" in str(error)
+    else:
+        raise AssertionError("adding a second restaurant's dish should conflict")
+
+    # Unsafe dish fails before the old cart is cleared.
+    unsafe = db.one("SELECT d.id FROM dishes d JOIN restaurants r ON r.id=d.restaurant_id "
+                    "WHERE r.city='Bengaluru' AND d.veg_type='nonveg' "
+                    "AND d.allergens LIKE '%\"peanut\"%' LIMIT 1")
+    if unsafe is not None:
+        allergic = auth.create_user({"diet": "nonveg", "allergens": ["peanut"],
+                                     "city": "Bengaluru", "budget": 500})
+        shop.add_to_cart(allergic, first["dish_id"])
+        try:
+            shop.replace_cart(allergic, unsafe["id"])
+        except ShopError as error:
+            assert "allergen" in str(error)
+        else:
+            raise AssertionError("unsafe dish should not replace a cart")
+        assert [item["dish_id"] for item in shop.view_cart(allergic)["items"]] == [first["dish_id"]]
+    assert [item["dish_id"] for item in shop.view_cart(user)["items"]] == [first["dish_id"]]
+
+    for bad in (0, -1, 51, True, "2"):
+        try:
+            shop.replace_cart(user, second["dish_id"], bad)
+        except ShopError as error:
+            assert "quantity" in str(error)
+        else:
+            raise AssertionError(f"bad quantity accepted: {bad!r}")
+
+    replaced = shop.replace_cart(user, second["dish_id"], 2)
+    assert replaced["restaurant_id"] == second["restaurant_id"]
+    assert [(item["dish_id"], item["quantity"]) for item in replaced["items"]] == [
+        (second["dish_id"], 2)]
+
+
+def test_replace_cart_endpoint_auth_validation_and_payload():
+    user = auth.create_user({"diet": "nonveg", "allergens": [],
+                             "city": "Bengaluru", "budget": 500},
+                            email="replace-api@example.com")
+    token = auth.issue_token(user)
+    headers = {"Authorization": f"Bearer {token}"}
+    first, second = open_restaurant_dishes()
+    assert client.post("/api/cart/replace", json={"dish_id": second["dish_id"]}).status_code == 401
+    added = client.post("/api/cart/item", headers=headers,
+                        json={"dish_id": first["dish_id"], "quantity": 1, "mode": "add"})
+    assert added.status_code == 200
+    # The existing cart guard still refuses another restaurant (MCP behaviour unchanged).
+    conflict = client.post("/api/cart/item", headers=headers,
+                           json={"dish_id": second["dish_id"], "quantity": 1, "mode": "add"})
+    assert conflict.status_code == 400 and "another restaurant" in conflict.json()["error"]
+
+    bad = client.post("/api/cart/replace", headers=headers, json={"dish_id": "D-NOPE"})
+    assert bad.status_code == 400
+    assert client.post("/api/cart/replace", headers=headers, content="[]").status_code == 400
+    ok = client.post("/api/cart/replace", headers=headers,
+                     json={"dish_id": second["dish_id"], "quantity": 1})
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body["restaurant_id"] == second["restaurant_id"]
+    assert body["restaurant_name"] == second["restaurant_name"]
+    assert [item["dish_id"] for item in body["items"]] == [second["dish_id"]]
+
+
+class FakeResult:
+    def __init__(self, data=None, error=None):
+        self.is_error = error is not None
+        self.structured_content = None if self.is_error else data
+        self.content = [SimpleNamespace(text=str(error or ""))]
+
+
+class LocalMCP:
+    """Expose the same MCP tool shapes backed by local shop functions for agent tests."""
+
+    TOOLS = ("search_restaurants", "get_menu", "add_to_cart", "view_cart", "preview_order",
+             "place_order", "track_order", "cancel_order")
+
+    def __init__(self, user_id):
+        self.user_id = user_id
+
+    async def list_tools(self):
+        return SimpleNamespace(tools=[
+            SimpleNamespace(name=name, description=name, input_schema={"type": "object"})
+            for name in self.TOOLS])
+
+    async def call_tool(self, name, args):
+        try:
+            if name == "view_cart":
+                data = shop.view_cart(self.user_id)
+            elif name == "add_to_cart":
+                data = shop.add_to_cart(self.user_id, args.get("dish_id"),
+                                        args.get("quantity", 1), args.get("mode", "add"))
+            elif name == "preview_order":
+                data = shop.preview_order(self.user_id, args.get("max_total"))
+            elif name == "search_restaurants":
+                data = {"result": shop.search(
+                    self.user_id, query=args.get("query", ""), cuisine=args.get("cuisine", ""),
+                    veg_only=args.get("veg_only", False), max_price=args.get("max_price"),
+                    min_rating=args.get("min_rating", 0), max_eta=args.get("max_eta"),
+                    min_spice=args.get("min_spice", 1), limit=args.get("limit", 10))}
+            elif name == "get_menu":
+                data = shop.menu(self.user_id, args.get("restaurant_id"))
+            else:
+                return FakeResult(error="tool not supported in test")
+            return FakeResult(data=data)
+        except ShopError as error:
+            return FakeResult(error=str(error))
+
+
+def install_fake_model(monkeypatch, turns):
+    """Script llm.chat with assistant messages and capture tool messages sent back."""
+    queue = deque(turns)
+    seen_tool_messages = []
+
+    async def chat(messages, tools, on_text):
+        seen_tool_messages.extend(m for m in messages if m.get("role") == "tool")
+        message = queue.popleft()
+        return message, {"prompt_tokens": 0, "completion_tokens": 0}
+
+    monkeypatch.setattr(agent.llm, "chat", chat)
+    return seen_tool_messages
+
+
+def tool_turn(name, args, call_id="call_1"):
+    return {"role": "assistant", "content": "",
+            "tool_calls": [{"id": call_id, "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(args)}}]}
+
+
+def text_turn(text):
+    return {"role": "assistant", "content": text}
+
+
+def test_run_turn_emits_safe_cards_for_search_results(monkeypatch):
+    user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
+                             "city": "Bengaluru", "budget": 500},
+                            email="cards-agent@example.com")
+    token = auth.issue_token(user)
+    agent.sessions.pop(user, None)
+    mcp = LocalMCP(user)
+    monkeypatch.setattr(agent, "mcp_session", lambda _token: _session(mcp))
+    install_fake_model(monkeypatch, [
+        tool_turn("search_restaurants", {"limit": 5}),
+        text_turn("Here are some safe picks."),
+    ])
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    import asyncio
+    asyncio.run(agent.run_turn(token, user, "something spicy", emit))
+    cards = [event for event in events if event["type"] == "cards"]
+    assert len(cards) == 1
+    dishes = cards[0]["dishes"]
+    assert 1 <= len(dishes) <= 6
+    assert all(dish["image"].startswith("/images/") for dish in dishes)
+    assert all(dish["name"] and dish["restaurant"] for dish in dishes)
+    # The cards event is sent over the chat stream, not only hidden in the trace.
+    tool_index = next(i for i, e in enumerate(events) if e["type"] == "tool" and e["name"] == "search_restaurants")
+    card_index = next(i for i, e in enumerate(events) if e["type"] == "cards")
+    assert tool_index < card_index
+
+
+def test_run_turn_recovers_from_restaurant_cart_conflict(monkeypatch):
+    user = auth.create_user({"diet": "nonveg", "allergens": [],
+                             "city": "Bengaluru", "budget": 500},
+                            email="swap-agent@example.com")
+    token = auth.issue_token(user)
+    first, second = open_restaurant_dishes()
+    shop.add_to_cart(user, first["dish_id"])
+    agent.sessions.pop(user, None)
+    mcp = LocalMCP(user)
+    monkeypatch.setattr(agent, "mcp_session", lambda _token: _session(mcp))
+    seen = install_fake_model(monkeypatch, [
+        tool_turn("add_to_cart", {"dish_id": second["dish_id"]}),
+        text_turn("Added it and replaced your previous cart."),
+    ])
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    import asyncio
+    asyncio.run(agent.run_turn(token, user, f"add {second['dish_name']}", emit))
+    add_events = [event for event in events if event["type"] == "tool" and event["name"] == "add_to_cart"]
+    assert add_events and add_events[0]["ok"] is True
+    swaps = [event for event in events if event["type"] == "cart_swap"]
+    assert len(swaps) == 1
+    assert swaps[0]["from_restaurant"] == first["restaurant_name"]
+    assert swaps[0]["to_restaurant"] == second["restaurant_name"]
+    assert swaps[0]["dish_name"] == second["dish_name"]
+    assert [item["dish_id"] for item in shop.view_cart(user)["items"]] == [second["dish_id"]]
+    # The model receives the add result with a note about the replaced cart.
+    assert any("cart_replaced_from" in m["content"] for m in seen)
+    assert any(event["type"] == "cart" and [i["dish_id"] for i in event["cart"]["items"]] == [second["dish_id"]]
+               for event in events)
+
+
+@asynccontextmanager
+async def _session(mcp):
+    yield mcp

@@ -147,6 +147,7 @@ function resetForgotForm() {
   $("forgotStep2").hidden = true;
   $("forgotOtpFields").hidden = true;
   $("forgotAddressFields").hidden = true;
+  if ($("fpCity")) $("fpCity").value = "";
   $("forgotError").textContent = "";
   $("forgotResendHint").textContent = "";
   $("forgotResend").disabled = false;
@@ -293,10 +294,11 @@ function bindForgot() {
           forgotChallenge = "";
           $("forgotOtpFields").hidden = true;
           $("forgotAddressFields").hidden = false;
-          $("forgotMethod").textContent = data.message || "Enter the delivery address saved on your account to verify it's you.";
-          $("authSubtitle").textContent = "Verify the delivery address saved at signup, then choose a new password.";
+          $("forgotMethod").textContent = data.message || "Enter the city and delivery address saved on your account to verify it's you.";
+          $("authSubtitle").textContent = "Verify the city and delivery address saved at signup, then choose a new password.";
+          $("fpCity").value = "";
           $("fpAddress").value = "";
-          $("fpAddress").focus();
+          $("fpCity").focus();
         }
       } catch (_) {
         error.textContent = "Network error. Check your connection and try again.";
@@ -316,7 +318,11 @@ function bindForgot() {
         error.textContent = "Enter the 6-digit code from your email."; $("fpCode").focus(); return;
       }
     } else {
+      const city = $("fpCity").value;
       const address = $("fpAddress").value.trim();
+      if (!city) {
+        error.textContent = "Choose the city saved on your account."; $("fpCity").focus(); return;
+      }
       if (address.length < 3) {
         error.textContent = "Enter the delivery address saved on your account."; $("fpAddress").focus(); return;
       }
@@ -329,7 +335,7 @@ function bindForgot() {
     try {
       const body = usingCode
         ? { challenge_id: forgotChallenge, code: $("fpCode").value.trim(), new_password: password }
-        : { email: forgotEmail, address: $("fpAddress").value.trim(), new_password: password };
+        : { email: forgotEmail, city: $("fpCity").value, address: $("fpAddress").value.trim(), new_password: password };
       const response = await api("/api/forgot/reset", body);
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -694,7 +700,23 @@ async function addDishToCart(dish, button) {
     const response = await api("/api/cart/item", { dish_id: dish.dish_id, quantity: 1, mode: "add" });
     const result = await response.json().catch(() => ({}));
     if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
-    if (!response.ok) { toast(result.error || "Could not add that dish.", "error"); return; }
+    if (!response.ok) {
+      if (response.status === 400 && /another restaurant/i.test(String(result.error || ""))) {
+        const confirmed = window.confirm(
+          `Your cart already has dishes from another restaurant. Replace them with ${dish.name}?`
+        );
+        if (!confirmed) return;
+        button.textContent = "Replacing…";
+        const replaceResponse = await api("/api/cart/replace", { dish_id: dish.dish_id, quantity: 1 });
+        const replaced = await replaceResponse.json().catch(() => ({}));
+        if (replaceResponse.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+        if (!replaceResponse.ok) { toast(replaced.error || "Could not replace your cart.", "error"); return; }
+        showCart(replaced);
+        toast(`Cart replaced with ${dish.name}.`, "success");
+        return;
+      }
+      toast(result.error || "Could not add that dish.", "error"); return;
+    }
     showCart(result);
     toast(`${dish.name} added to your cart.`, "success");
   } catch (_) {
@@ -742,6 +764,25 @@ function foodCard(dish, options = {}) {
   body.append(actions);
   card.append(body);
   return card;
+}
+
+function renderCardsMessage(data) {
+  const dishes = Array.isArray(data && data.dishes) ? data.dishes : [];
+  if (!dishes.length) return;
+  const msg = el("div", "msg bot cards-msg");
+  const avatar = el("div", "avatar", "🧞");
+  avatar.setAttribute("aria-hidden", "true");
+  const bubble = el("div", "bubble cards-bubble");
+  const head = el("div", "cards-head");
+  head.append(el("div", "cards-title", data.title || "Picks from Genie"));
+  if (data.subtitle) head.append(el("div", "cards-subtitle", data.subtitle));
+  bubble.append(head);
+  const grid = el("div", "food-grid");
+  dishes.forEach((dish) => grid.append(foodCard(dish)));
+  bubble.append(grid);
+  msg.append(avatar, bubble);
+  $("chat").append(msg);
+  scrollChat();
 }
 
 async function loadSuggestions() {
@@ -1845,6 +1886,15 @@ async function sendMessage(rawText) {
         bubble = null;
         reply = "";
         addTraceRow(event.name, event.args, event.ok, event.detail);
+      } else if (event.type === "cards") {
+        if (typing.isConnected) typing.remove();
+        bubble = null;
+        reply = "";
+        renderCardsMessage(event);
+      } else if (event.type === "cart_swap") {
+        const from = event.from_restaurant || "your previous restaurant";
+        const to = event.to_restaurant || "the new restaurant";
+        toast(`Cart replaced: ${from} → ${to}.`, "info");
       } else if (event.type === "cart") {
         showCart(event.cart || { items: [] });
       } else if (event.type === "order") {

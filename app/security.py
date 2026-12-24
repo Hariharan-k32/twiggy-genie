@@ -6,7 +6,7 @@ from starlette.responses import JSONResponse
 
 # path -> requests allowed per minute per client
 LIMITS = {"/api/login": 10, "/api/signup": 10, "/api/eval/token": 120, "/api/chat": 30,
-          "/api/cart/item": 120, "/api/location": 20, "/api/reorder": 30, "/api/groups": 30,
+          "/api/cart/item": 120, "/api/cart/replace": 60, "/api/location": 20, "/api/reorder": 30, "/api/groups": 30,
           "/api/favourites": 60, "/api/profile": 30, "/api/forgot/start": 20,
           "/api/forgot/resend": 10, "/api/forgot/reset": 10}
 MAX_BODY = 64 * 1024

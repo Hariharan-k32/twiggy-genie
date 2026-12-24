@@ -93,11 +93,24 @@
   stored only as keyed HMAC hashes, expire in 5 minutes, are single-use, allow 5 wrong attempts
   and resend after a 60-second cool-down (`POST /api/forgot/resend`). When no email provider is
   configured (or delivery fails), start returns `method: "account_details"` and
-  `POST /api/forgot/reset` verifies the delivery address saved at signup (normalised, constant-
-  time compare); 5 wrong attempts lock reset for 15 minutes. Unknown emails get the same start
-  response as known ones. A successful reset re-hashes the new password and deletes all of the
-  user's tokens so every old session is signed out. No recovery question or PIN is set up in
-  advance.
+  `POST /api/forgot/reset` verifies the city and delivery address saved at signup (normalised,
+  constant-time compare on both fields); 5 wrong attempts lock reset for 15 minutes. Unknown
+  emails get the same start response as known ones. A successful reset re-hashes the new password
+  and deletes all of the user's tokens so every old session is signed out. No recovery question
+  or PIN is set up in advance.
+- **Genie menu cards and cart switching:** `app/agent.py` converts `search_restaurants` and
+  `get_menu` results into a safe `cards` SSE event containing only display fields
+  (id, name, price, restaurant, rating, spice, eta, veg type, local image path) and the chat
+  renders them as normal food cards; raw tool rows are never sent to the browser. When
+  `add_to_cart` fails because the cart holds another restaurant's dishes, the agent clears the
+  old lines with explicit `add_to_cart` mode `set` quantity 0 calls and retries the add,
+  emitting a `cart_swap` notice; if clearing fails the original error stands. The web Add
+  button offers a confirmation and calls `POST /api/cart/replace`, which runs the same `_blocked`
+  safety checks before touching the old cart. No MCP tool schema or output changes.
+- **Premium local-only design:** the login hero and app shell use a warm editorial design system
+  (serif display headings, glass surfaces, local gradients and shadows) with light/dark themes,
+  responsive layouts and a six-city showcase, all from `web/style.css` with no external assets,
+  inline styles or inline scripts.
 - **Chat layout and app-style sidebar menu:** the chat card contains only the header,
   scrollable messages, composer and footer, so it fills the viewport height without being
   squeezed. To its right is an app-style account/profile header plus a card of collapsible
@@ -125,9 +138,9 @@
   expired/confirmed group rows are kept for history rather than deleted.
 - Password-only accounts have no email verification or logout-everywhere button; passwords are
   stored as salted scrypt hashes and tokens are stored hashed. Password reset emails a 6-digit
-  code only when an email provider is configured; otherwise it relies on the delivery address
-  saved at signup (the signup UI now requires it, at least 3 characters; older accounts with no
-  saved address cannot use that fallback). `RESET_CODE_KEY`
+  code only when an email provider is configured; otherwise it relies on the city and delivery
+  address saved at signup (the signup UI requires an address of at least 3 characters and always
+  has a city; older accounts with no saved address cannot use that fallback). `RESET_CODE_KEY`
   should be set in production so unused code hashes survive restarts (the built-in ephemeral
   key only invalidates them).
 - Favourites are stored as dish ids only; they never place orders or reserve stock. Bill split

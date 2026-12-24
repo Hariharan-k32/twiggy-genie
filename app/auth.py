@@ -14,7 +14,7 @@ from app.rules import DIETS, ShopError, normalise_allergens
 TOKEN_TTL = 60 * 60 * 24 * 45
 
 # Login-page password reset: an emailed 6-digit code when an HTTPS email provider is
-# configured, otherwise verification against the delivery address saved at signup.
+# configured, otherwise verification against the city and delivery address saved at signup.
 RESET_TTL = 300
 RESET_RESEND_SECONDS = 60
 RESET_MAX_ATTEMPTS = 5
@@ -127,6 +127,12 @@ def _normalise_address(value) -> str:
     return " ".join(text.split())
 
 
+def _normalise_city(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.strip().lower().split())
+
+
 def _validate_new_password(new_password) -> None:
     if not isinstance(new_password, str) or len(new_password) < 8:
         raise ShopError("new password must be at least 8 characters")
@@ -135,14 +141,14 @@ def _validate_new_password(new_password) -> None:
 def _account_details_method() -> dict:
     return {
         "method": "account_details",
-        "message": "Enter the delivery address saved on your account to verify it's you.",
+        "message": "Enter the city and delivery address saved on your account to verify it's you.",
     }
 
 
 def start_reset(email: str) -> dict:
     """Begin password recovery from the login page.
     Sends a 6-digit code to the registered email when an email provider is configured and
-    the account exists; otherwise falls back to verifying the saved delivery address."""
+    the account exists; otherwise falls back to verifying the saved city and delivery address."""
     user = db.one("SELECT id, email FROM users WHERE email=?", email)
     if user is None or not reset_email.is_configured():
         return _account_details_method()
@@ -234,16 +240,18 @@ def reset_with_otp(challenge_id, code, new_password) -> dict:
     return {"ok": True}
 
 
-def reset_with_address(email: str, address, new_password) -> dict:
-    """Verify the delivery address saved at signup and set a new password.
+def reset_with_address(email: str, address, new_password, city=None) -> dict:
+    """Verify the city and delivery address saved at signup and set a new password.
     Works for every existing account without any recovery setup. Five wrong attempts
     lock reset for 15 minutes; a successful reset signs out every existing session."""
     _validate_new_password(new_password)
-    user = db.one("SELECT id, address FROM users WHERE email = ?", email)
+    user = db.one("SELECT id, address, city FROM users WHERE email = ?", email)
     supplied = _normalise_address(address)
-    if user is None or len(supplied) < 3 or len(supplied) > 200:
-        raise ShopError("could not verify that email and delivery address")
+    supplied_city = _normalise_city(city)
+    if user is None or len(supplied) < 3 or len(supplied) > 200 or not supplied_city:
+        raise ShopError("could not verify that email, city and delivery address")
     stored = _normalise_address(user["address"])
+    stored_city = _normalise_city(user["city"])
     now = time.time()
     with db.lock:
         guard = db.one("SELECT failures, locked_until FROM password_reset_guard WHERE user_id = ?",
@@ -251,7 +259,11 @@ def reset_with_address(email: str, address, new_password) -> dict:
         if guard is not None and guard["locked_until"] and float(guard["locked_until"]) > now:
             wait = max(1, math.ceil(float(guard["locked_until"]) - now))
             raise ResetError(f"too many wrong attempts; try again in {wait} seconds", 429, wait)
-        ok = bool(stored) and hmac.compare_digest(stored.encode("utf-8"), supplied.encode("utf-8"))
+        city_ok = bool(stored_city) and hmac.compare_digest(
+            stored_city.encode("utf-8"), supplied_city.encode("utf-8"))
+        address_ok = bool(stored) and hmac.compare_digest(
+            stored.encode("utf-8"), supplied.encode("utf-8"))
+        ok = city_ok and address_ok
         if not ok:
             failures = (int(guard["failures"] or 0) + 1) if guard is not None else 1
             locked_until = now + RESET_LOCK_SECONDS if failures >= RESET_MAX_FAILURES else 0
@@ -264,7 +276,7 @@ def reset_with_address(email: str, address, new_password) -> dict:
             if locked_until:
                 raise ResetError("too many wrong attempts; try again in 15 minutes", 429,
                                  RESET_LOCK_SECONDS)
-            raise ShopError("could not verify that email and delivery address")
+            raise ShopError("could not verify that email, city and delivery address")
         db.run("UPDATE users SET password = ? WHERE id = ?",
                _hash_password(new_password, secrets.token_bytes(16)), user["id"])
         db.run("DELETE FROM password_reset_guard WHERE user_id = ?", user["id"])

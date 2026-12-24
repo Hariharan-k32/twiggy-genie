@@ -91,6 +91,7 @@ def test_start_reset_falls_back_to_address_without_leaking_accounts(monkeypatch)
     assert known.status_code == 200, known.text
     assert known.json()["method"] == "account_details"
     assert "delivery address" in known.json()["message"].lower()
+    assert "city" in known.json()["message"].lower()
     assert "challenge_id" not in known.json()
 
     # Unknown emails get the same response (no account enumeration).
@@ -110,22 +111,29 @@ def test_address_reset_normalises_address_signs_out_sessions_and_validates(monke
     second = login(email, "correct-horse-1").json()["token"]
 
     for body in (
-        {"email": email, "address": "Flat 4, Lake View Road", "new_password": "short"},
-        {"email": email, "address": "", "new_password": "brand-new-pass-2"},
-        {"email": email, "address": "Flat 4, Lake View Road"},
+        {"email": email, "city": "Bengaluru", "address": "Flat 4, Lake View Road", "new_password": "short"},
+        {"email": email, "city": "Bengaluru", "address": "", "new_password": "brand-new-pass-2"},
+        {"email": email, "city": "Bengaluru", "address": "Flat 4, Lake View Road"},
+        {"email": email, "address": "Flat 4, Lake View Road", "new_password": "brand-new-pass-2"},
+        {"email": email, "city": "", "address": "Flat 4, Lake View Road", "new_password": "brand-new-pass-2"},
     ):
         response = forgot_reset(body)
         assert response.status_code == 400, body
 
-    # Wrong address gets a generic error and does not sign sessions out.
-    for wrong in ("Flat 5, Lake View Road", "Somewhere else"):
-        response = forgot_reset({"email": email, "address": wrong, "new_password": "brand-new-pass-2"})
+    # Wrong address or wrong city gets a generic error and does not sign sessions out.
+    for wrong in (
+        {"city": "Bengaluru", "address": "Flat 5, Lake View Road"},
+        {"city": "Bengaluru", "address": "Somewhere else"},
+        {"city": "Mumbai", "address": "Flat 4, Lake View Road"},
+    ):
+        response = forgot_reset({"email": email, **wrong, "new_password": "brand-new-pass-2"})
         assert response.status_code == 400
         assert "could not verify" in response.json()["error"].lower()
     assert me(second).status_code == 200
 
-    # Punctuation and spacing are normalised before comparing.
+    # Punctuation, spacing and city case are normalised before comparing.
     reset = forgot_reset({"email": email.upper(),
+                          "city": "  bengaluru ",
                           "address": "  flat 4   LAKE view-road ",
                           "new_password": "brand-new-pass-2"})
     assert reset.status_code == 200 and reset.json() == {"ok": True}
@@ -136,8 +144,8 @@ def test_address_reset_normalises_address_signs_out_sessions_and_validates(monke
     assert fresh.status_code == 200 and me(fresh.json()["token"]).status_code == 200
 
     # Unknown accounts cannot be reset either.
-    unknown = forgot_reset({"email": unique_email("nobody"), "address": "3 Test Lane",
-                            "new_password": "brand-new-pass-2"})
+    unknown = forgot_reset({"email": unique_email("nobody"), "city": "Bengaluru",
+                            "address": "3 Test Lane", "new_password": "brand-new-pass-2"})
     assert unknown.status_code == 400 and "could not verify" in unknown.json()["error"].lower()
 
 
@@ -146,11 +154,11 @@ def test_address_reset_locks_after_five_wrong_attempts_until_lock_expires(monkey
     email = unique_email()
     assert signup(email, address="9 MG Road").status_code == 200
     for attempt in range(auth.RESET_MAX_FAILURES):
-        response = forgot_reset({"email": email, "address": "wrong street",
+        response = forgot_reset({"email": email, "city": "Bengaluru", "address": "wrong street",
                                  "new_password": "new-password-1"})
         assert response.status_code == (429 if attempt == auth.RESET_MAX_FAILURES - 1 else 400)
 
-    locked = forgot_reset({"email": email, "address": "9 MG Road", "new_password": "new-password-1"})
+    locked = forgot_reset({"email": email, "city": "Bengaluru", "address": "9 MG Road", "new_password": "new-password-1"})
     assert locked.status_code == 429
     assert "too many" in locked.json()["error"].lower()
     assert int(locked.headers.get("retry-after", "0")) > 0
@@ -162,11 +170,27 @@ def test_address_reset_locks_after_five_wrong_attempts_until_lock_expires(monkey
 
     db.run("UPDATE password_reset_guard SET locked_until=? WHERE user_id=(SELECT id FROM users WHERE email=?)",
            time.time() - 1, email)
-    ok = forgot_reset({"email": email, "address": "9 MG Road", "new_password": "new-password-1"})
+    ok = forgot_reset({"email": email, "city": "Bengaluru", "address": "9 MG Road", "new_password": "new-password-1"})
     assert ok.status_code == 200
     assert db.one("SELECT failures, locked_until FROM password_reset_guard g JOIN users u ON u.id=g.user_id "
                   "WHERE u.email=?", email) is None
     assert login(email, "new-password-1").status_code == 200
+
+
+def test_address_reset_wrong_city_alone_counts_toward_lockout(monkeypatch):
+    clear_email_env(monkeypatch)
+    email = unique_email()
+    assert signup(email, address="18 Residency Road").status_code == 200
+    before = login(email, "correct-horse-1").json()["token"]
+    for attempt in range(auth.RESET_MAX_FAILURES - 1):
+        response = forgot_reset({"email": email, "city": "Mumbai", "address": "18 Residency Road",
+                                 "new_password": "city-safe-pass-1"})
+        assert response.status_code == 400, attempt
+    locked = forgot_reset({"email": email, "city": "Mumbai", "address": "18 Residency Road",
+                           "new_password": "city-safe-pass-1"})
+    assert locked.status_code == 429
+    assert me(before).status_code == 200
+    assert login(email, "correct-horse-1").status_code == 200
 
 
 # ---------- emailed 6-digit OTP path (when an HTTPS email provider is configured) ----------
@@ -283,7 +307,8 @@ def test_email_delivery_failure_falls_back_to_address_and_unconfigured_resend_re
     assert started.json()["method"] == "account_details"
     assert db.one("SELECT COUNT(*) AS n FROM password_reset WHERE user_id=(SELECT id FROM users "
                   "WHERE email=?) AND used=0", email)["n"] == 0
-    ok = forgot_reset({"email": email, "address": "22 Park Street", "new_password": "new-password-1"})
+    ok = forgot_reset({"email": email, "city": "Bengaluru", "address": "22 Park Street",
+                       "new_password": "new-password-1"})
     assert ok.status_code == 200
 
     clear_email_env(monkeypatch)
@@ -318,11 +343,13 @@ def test_ui_has_sidebar_menu_and_login_page_reset_without_presets():
                  "menuRecovery", "has_recovery_question"):
         assert gone not in index, gone
 
-    # Login-page reset form supports both emailed code and saved-address verification.
+    # Login-page reset form supports both emailed code and saved city + address verification.
     for needed in ('id="forgotForm"', 'id="forgotLink"', 'id="forgotStep1"', 'id="forgotStep2"',
-                   'id="fpEmail"', 'id="fpCode"', 'id="fpAddress"', 'id="fpPassword"',
-                   'id="fpConfirm"', 'id="forgotResend"', 'id="forgotMethod"'):
+                   'id="fpEmail"', 'id="fpCode"', 'id="fpCity"', 'id="fpAddress"',
+                   'id="fpPassword"', 'id="fpConfirm"', 'id="forgotResend"', 'id="forgotMethod"'):
         assert needed in index, needed
+    for city in ("Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"):
+        assert city in index, city
     assert "salted hash" in index
     assert "/style.css?v=" in index and "/app.js?v=" in index
     for needed in ("/api/forgot/start", "/api/forgot/resend", "/api/forgot/reset",

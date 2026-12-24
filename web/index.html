@@ -7,8 +7,8 @@
 <meta name="theme-color" content="#ff6b2c">
 <title>Twiggy Genie · AI food concierge</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css?v=3">
-<script src="/app.js?v=3" defer></script>
+<link rel="stylesheet" href="/style.css?v=4">
+<script src="/app.js?v=4" defer></script>
 </head>
 <body>
 <div id="toasts" class="toasts" aria-live="polite" aria-atomic="true"></div>
@@ -47,6 +47,12 @@
         <div><strong>Live order tracking</strong><span>Watch each order move from placed to delivered in real time.</span></div>
       </li>
     </ul>
+    <div class="hero-cities">
+      <span class="hero-cities-label">Serving 6 cities</span>
+      <ul class="city-strip" aria-label="Cities we serve">
+        <li>Bengaluru</li><li>Mumbai</li><li>Delhi</li><li>Hyderabad</li><li>Chennai</li><li>Pune</li>
+      </ul>
+    </div>
   </section>
 
   <section class="auth-card card">
@@ -138,6 +144,14 @@
         </div>
         <div id="forgotAddressFields" hidden>
           <label class="field">
+            <span>City saved on your account</span>
+            <select id="fpCity">
+              <option value="">Select your city</option>
+              <option>Bengaluru</option><option>Mumbai</option><option>Delhi</option>
+              <option>Hyderabad</option><option>Chennai</option><option>Pune</option>
+            </select>
+          </label>
+          <label class="field">
             <span>Delivery address saved on your account</span>
             <input id="fpAddress" type="text" placeholder="Flat, street, area" autocomplete="street-address">
           </label>
@@ -157,7 +171,7 @@
         <button id="forgotBack" type="button" class="link-btn">← Back to log in</button>
       </div>
     </form>
-    <p class="auth-note">🔒 Your password is stored only as a salted hash. Forgot password verifies it's you with a delivery address saved on your account (or a 6-digit code sent to your email when email delivery is configured). Ordering is confirmed in chat — Genie never places an order without your yes.</p>
+    <p class="auth-note">🔒 Your password is stored only as a salted hash. Forgot password verifies it's you with the city and delivery address saved on your account (or a 6-digit code sent to your email when email delivery is configured). Ordering is confirmed in chat — Genie never places an order without your yes.</p>
   </section>
 </main>
 

@@ -655,6 +655,25 @@ def add_to_cart(user_id: int, dish_id: str, quantity: int = 1, mode: str = "add"
         return view_cart(user_id)
 
 
+def replace_cart(user_id: int, dish_id: str, quantity: int = 1) -> dict:
+    """Start a fresh cart with one safe dish, replacing any other restaurant's lines.
+    Used only when the user explicitly chooses to switch restaurants in the UI; the
+    same diet, allergen, city and open-status checks still apply before clearing."""
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or not 1 <= quantity <= 50:
+        raise ShopError("quantity must be between 1 and 50")
+    with db.lock:
+        dish = db.one(DISH_SQL + " WHERE d.id=?", dish_id)
+        if dish is None:
+            raise ShopError("dish not found")
+        reason = _blocked(_user(user_id), dish)
+        if reason:
+            raise ShopError(f"cannot add {dish['name']}: {reason}")
+        db.run("DELETE FROM cart WHERE user_id=?", user_id)
+        db.run("INSERT INTO cart(user_id,dish_id,quantity) VALUES(?,?,?)",
+               user_id, dish_id, quantity)
+        return view_cart(user_id)
+
+
 def reorder_last(user_id: int) -> dict:
     """Rebuild the cart from the latest order, re-checking every rule for today's profile.
     Unsafe, closed or delisted dishes are skipped; the rest are re-added atomically."""
