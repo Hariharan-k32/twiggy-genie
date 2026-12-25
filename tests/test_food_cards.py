@@ -24,7 +24,7 @@ db.init()
 def test_every_dataset_restaurant_and_dish_has_an_existing_local_image():
     restaurants = json.loads((ROOT / "data" / "restaurants.json").read_text(encoding="utf-8"))
     dishes = json.loads((ROOT / "data" / "dishes.json").read_text(encoding="utf-8"))
-    assert len(restaurants) == 120 and len(dishes) == 3000
+    assert len(restaurants) == 120 and len(dishes) == 3036
     for restaurant in restaurants:
         path = restaurant["image"]
         assert path.startswith("/images/") and path != PLACEHOLDER
@@ -38,7 +38,46 @@ def test_every_dataset_restaurant_and_dish_has_an_existing_local_image():
         assert path in IMAGE_FILES
         assert (ROOT / "web" / path.lstrip("/")).is_file(), path
         assert dish_image(dish["name"], dish["veg_type"], path) == path
-        assert dish_image(dish["name"], dish["veg_type"]) == path
+
+
+def test_same_dish_shows_varied_credited_photos_across_restaurants():
+    restaurants = {r["id"]: r for r in json.loads(
+        (ROOT / "data" / "restaurants.json").read_text(encoding="utf-8"))}
+    dishes = json.loads((ROOT / "data" / "dishes.json").read_text(encoding="utf-8"))
+    for base, expected_photos in (("vada pav", 5), ("veg burger", 3), ("chicken burger", 2)):
+        records = [d for d in dishes if d["name"].split(" (")[0].strip().lower() == base]
+        by_restaurant = {}
+        for dish in records:
+            by_restaurant.setdefault(dish["restaurant_id"], set()).add(dish["image"])
+        # Each restaurant keeps one stable photo per dish, but different restaurants
+        # use different credited photos instead of repeating one identical image.
+        assert all(len(images) == 1 for images in by_restaurant.values()), base
+        photos = {next(iter(images)) for images in by_restaurant.values()}
+        assert len(photos) == expected_photos, (base, photos)
+        assert photos <= IMAGE_FILES
+
+    burgers = [d for d in dishes if d["name"] in ("Veg Burger", "Chicken Burger")]
+    assert len(burgers) == 36
+    assert {d["veg_type"] for d in burgers} == {"veg", "nonveg"}
+    assert all(d["name"] == ("Veg Burger" if d["veg_type"] == "veg" else "Chicken Burger")
+               for d in burgers)
+    assert {restaurants[d["restaurant_id"]]["city"] for d in burgers} == {
+        "Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Pune", "Chennai"}
+    # Burgers are now searchable in every city for both veg and non-veg profiles.
+    for city in ("Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Pune", "Chennai"):
+        veg_user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
+                                     "city": city, "budget": 500},
+                                    email=f"burger-veg-{city}@example.com")
+        veg_names = {dish["name"] for group in shop.search(veg_user, query="burgers", limit=20)
+                     for dish in group["dishes"]}
+        assert veg_names == {"Veg Burger"}, city
+        nonveg_user = auth.create_user({"diet": "nonveg", "allergens": [],
+                                        "city": city, "budget": 500},
+                                       email=f"burger-nonveg-{city}@example.com")
+        nonveg_names = {dish["name"] for group in shop.search(nonveg_user, query="chicken burgers",
+                                                              limit=20)
+                        for dish in group["dishes"]}
+        assert nonveg_names == {"Chicken Burger"}, city
 
 
 def test_every_dish_resolves_to_an_existing_local_image_or_placeholder():
@@ -72,6 +111,12 @@ def test_image_mapping_picks_sensible_representative_photos():
     assert dish_image("Pav Bhaji", "veg") == "/images/pav_bhaji.jpg"
     assert dish_image("Sprouts Chaat", "veg") == "/images/chaat.jpg"
     assert dish_image("Vada Pav", "veg") == "/images/dish_vada_pav.jpg"
+    assert dish_image("Veg Burger", "veg") == "/images/dish_veg_burger.jpg"
+    assert dish_image("Chicken Burger", "nonveg") == "/images/dish_chicken_burger.jpg"
+    assert dish_image("Cheese Burger", "veg") == "/images/dish_veg_burger_2.jpg"
+    assert dish_image("Aloo Tikki Burger", "veg") == "/images/dish_veg_burger_3.jpg"
+    assert dish_image("Something Burger", "veg") == "/images/dish_veg_burger.jpg"
+    assert dish_image("Something Burger", "nonveg") == "/images/dish_chicken_burger.jpg"
     assert dish_image("Aloo Paratha", "veg") == "/images/dish_aloo_paratha.jpg"
     assert dish_image("Butter Chicken", "nonveg") == "/images/dish_butter_chicken.jpg"
     assert dish_image("Chilli Paneer", "veg") == "/images/dish_chilli_paneer.jpg"
@@ -159,6 +204,17 @@ def test_chat_bubble_renders_tables_and_prompt_forbids_them():
     assert "Never write Markdown tables" in agent.PROMPT
     assert "Do not repeat the card contents" in agent.PROMPT
     assert "search_restaurants and get_menu" in agent.PROMPT
+    # No canned card-opener example for the model to copy on every search turn.
+    assert "I found some safe picks for you below" not in agent.PROMPT
+    assert "which one should I add to your cart" not in agent.PROMPT
+    assert "Write a fresh, specific intro each turn" in agent.PROMPT
+    assert "Never reuse a stock opener" in agent.PROMPT
+    assert "restaurant cards instead of dish cards" in agent.PROMPT
+    # Restaurant-list SSE events render their own safe restaurant cards.
+    assert "function renderRestaurantsMessage(" in script
+    assert "function restaurantCard(" in script
+    assert 'event.type === "restaurants"' in script
+    assert ".restaurant-card" in css
 
 
 def test_local_image_route_serves_only_known_safe_files():

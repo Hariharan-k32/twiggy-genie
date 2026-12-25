@@ -11,7 +11,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from app import db, llm
-from app.images import dish_image
+from app.images import dish_image, restaurant_image
 
 MCP_URL = os.getenv("MCP_URL", f"http://127.0.0.1:{os.getenv('PORT', '8000')}/mcp")
 MAX_STEPS = 8
@@ -19,14 +19,29 @@ YES = re.compile(r"(yes|y|yes please|yes,? place (it|the order)|confirm|place (i
                  r"go ahead|haan|haan ji|ha)[.! ]*", re.IGNORECASE)
 BUDGET = re.compile(r"(?:under|below|within|less than|max(?:imum)?|budget(?: of| is)?)\s*"
                     r"(?:₹|rs\.?|inr)?\s*(\d+)\b(?!\s*(?:min|hour|km))", re.IGNORECASE)
+# Matches requests to see restaurants themselves ("show me restaurants in Bengaluru",
+# "best places to eat", "list restaurants"), not dish requests that merely mention one.
+RESTAURANT_LIST = re.compile(
+    r"\b(?:list|show|see|browse|find|suggest|recommend|give|name)\b"
+    r"(?:\s+(?!(?:dishes?|menus?|items?|meals?)\b)[\w'-]+){0,4}\s+restaurants?\b|"
+    r"\brestaurants?\s+(?:in|near|around|at)\b|"
+    r"\brestaurants?\s+(?:options?|list|nearby|here)\b|"
+    r"\b(?:all|top|best|which|what|any)\s+restaurants\b|"
+    r"\b(?:places?|spots?)\s+to\s+eat\b",
+    re.IGNORECASE,
+)
 PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in the user's language
 (English, Hindi or Hinglish).
 - Replies appear in a small chat bubble. Keep every reply to at most 2 short sentences
   (about 30 words). Never write Markdown tables, headings or long lists of dishes or restaurants.
+- Write a fresh, specific intro each turn: name what the user actually asked for (the dish,
+  cuisine, city, budget or diet). Never reuse a stock opener or repeat the wording of an earlier
+  reply.
 - The app already displays dish cards under your text for search_restaurants and get_menu
-  results. Do not repeat the card contents in text; just introduce them briefly and ask
-  which dish to add to the cart (e.g. "I found some safe picks for you below — which one
-  should I add to your cart?").
+  results. Do not repeat the card contents in text; just introduce them briefly and end with one
+  short question about adding a dish. When the user asks to list restaurants, the app shows
+  restaurant cards instead of dish cards: introduce them as restaurants in their city and ask
+  which menu to open.
 - The user's profile is fixed. Never suggest, offer or ask about anything that conflicts with
   their diet or allergens (e.g. never mention non-veg for a veg profile). If the user asks for
   something not allowed, say it is not available for their profile and offer a safe alternative.
@@ -34,6 +49,10 @@ PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in t
   restaurants, call search_restaurants immediately with the right filters (e.g. cuisine,
   veg_only, max_price). Do not ask permission or a clarifying question first. Use get_menu
   only for the one restaurant the user names or picks; never call it for every search result.
+- Users may ask for foods that are not on the menu (for example pizza or momos). If a
+  search returns no matching dishes, say plainly it is not on the menu here and call
+  search_restaurants again for a related dish or safe alternative they can order instead of
+  stopping at an apology.
 - If the request is too vague to choose food (e.g. "something nice", or "make it two" with an
   empty cart), ask exactly one short question and call no tools.
 - Otherwise act: search, then add_to_cart, then preview_order. Do not ask permission to add.
@@ -95,12 +114,57 @@ def _unwrap_result(data):
     return data
 
 
-def card_event(name: str, data) -> dict | None:
+def _wants_restaurant_list(text: str) -> bool:
+    """True when the user asked to see restaurants (not a dish) in their city."""
+    return bool(RESTAURANT_LIST.search(str(text or "")))
+
+
+def _card_restaurant(entry: dict) -> dict | None:
+    """Only the safe display fields needed by a chat restaurant card."""
+    if not isinstance(entry, dict):
+        return None
+    restaurant_id = str(entry.get("restaurant_id") or "").strip()
+    name = str(entry.get("name") or "").strip()
+    if not restaurant_id or not name:
+        return None
+    cuisine = str(entry.get("cuisine") or "").strip()
+    row = db.one("SELECT city, image, is_open, open_hours FROM restaurants WHERE id=?", restaurant_id)
+    if not row:
+        return None
+    image = restaurant_image(cuisine, row["image"])
+    return {
+        "restaurant_id": restaurant_id,
+        "name": name,
+        "cuisine": cuisine,
+        "rating": _number(entry.get("rating"), float, 0.0),
+        "city": str(row["city"] or "").strip(),
+        "image": image,
+    }
+
+
+def card_event(name: str, data, user_text: str = "") -> dict | None:
     """Build a safe SSE cards event for Genie's search/menu tool results."""
     payload = _unwrap_result(data)
     cards = []
     if name == "search_restaurants":
         groups = payload if isinstance(payload, list) else []
+        if _wants_restaurant_list(user_text):
+            restaurants, seen = [], set()
+            for entry in groups:
+                card = _card_restaurant(entry)
+                if card and card["restaurant_id"] not in seen:
+                    seen.add(card["restaurant_id"])
+                    restaurants.append(card)
+            restaurants = restaurants[:6]
+            if not restaurants:
+                return None
+            city = restaurants[0]["city"]
+            return {
+                "type": "restaurants",
+                "title": f"Restaurants in {city}" if city else "Restaurants for you",
+                "subtitle": "Ask Genie for the menu of any restaurant you like",
+                "restaurants": restaurants,
+            }
         for entry in groups:
             if not isinstance(entry, dict):
                 continue
@@ -229,7 +293,7 @@ async def run_turn(token: str, user_id: int, text: str, emit) -> dict:
                 await emit({"type": "tool", "name": name, "args": args, "ok": ok,
                             "detail": "" if ok else data})
                 if ok:
-                    card = card_event(name, data)
+                    card = card_event(name, data, text)
                     if card:
                         await emit(card)
                 if swap:

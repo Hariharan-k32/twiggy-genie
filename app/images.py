@@ -26,7 +26,10 @@ DISH_IMAGES = {
     "bhel puri": "/images/dish_bhel_puri.jpg",
     "butter chicken": "/images/dish_butter_chicken.jpg",
     "chettinad chicken": "/images/dish_chettinad_chicken.jpg",
+    "chicken burger": "/images/dish_chicken_burger.jpg",
     "chicken kathi roll": "/images/dish_chicken_kathi_roll.jpg",
+    "cheese burger": "/images/dish_veg_burger_2.jpg",
+    "aloo tikki burger": "/images/dish_veg_burger_3.jpg",
     "chilli paneer": "/images/dish_chilli_paneer.jpg",
     "chocolate brownie": "/images/dish_chocolate_brownie.jpg",
     "chole bhature": "/images/chole_bhature.jpg",
@@ -64,6 +67,7 @@ DISH_IMAGES = {
     "schezwan fried rice": "/images/dish_schezwan_fried_rice.jpg",
     "sprouts chaat": "/images/chaat.jpg",
     "vada pav": "/images/dish_vada_pav.jpg",
+    "veg burger": "/images/dish_veg_burger.jpg",
     "veg dum biryani": "/images/biryani_veg.jpg",
     "veg hakka noodles": "/images/dish_veg_hakka_noodles.jpg",
     "veg manchurian": "/images/dish_veg_manchurian.jpg",
@@ -126,6 +130,10 @@ def dish_image(name: str, veg_type: str = "veg", image: str | None = None) -> st
         if veg_type == "veg" or "egg" in lower:
             return "/images/biryani_veg.jpg"
         return "/images/biryani_chicken.jpg"
+    if "burger" in lower:
+        if veg_type in ("nonveg", "egg"):
+            return "/images/dish_chicken_burger.jpg"
+        return "/images/dish_veg_burger.jpg"
     for keywords, path in PHOTO_RULES:
         if any(word in lower for word in keywords) and _valid(path):
             return path

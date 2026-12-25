@@ -44,7 +44,9 @@ def test_card_event_sanitises_search_and_menu_results(monkeypatch):
     for card in event["dishes"]:
         assert set(card) == {"dish_id", "name", "price", "restaurant", "rating",
                              "spice_level", "veg_type", "eta_minutes", "image"}
-        assert card["image"] == dish_image(card["name"], card["veg_type"])
+        dataset = {d["id"]: d["image"] for d in json.loads(
+            (ROOT / "data" / "dishes.json").read_text(encoding="utf-8"))}
+        assert card["image"] == dataset[card["dish_id"]]
         assert (ROOT / "web" / card["image"].lstrip("/")).is_file()
         assert card["restaurant"]
         assert "allergens" not in card
@@ -61,6 +63,81 @@ def test_card_event_sanitises_search_and_menu_results(monkeypatch):
     assert agent.card_event("search_restaurants", {"result": []}) is None
     assert agent.card_event("get_menu", {"name": "Empty", "dishes": []}) is None
     assert agent.card_event("view_cart", {"items": []}) is None
+
+
+def test_restaurant_list_request_emits_safe_restaurant_cards():
+    user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
+                             "city": "Bengaluru", "budget": 500},
+                            email="restaurants-agent@example.com")
+    found = shop.search(user, limit=5)
+    restaurants = {r["id"]: r for r in json.loads(
+        (ROOT / "data" / "restaurants.json").read_text(encoding="utf-8"))}
+
+    event = agent.card_event("search_restaurants", {"result": found},
+                             "show me restaurants in Bengaluru")
+    assert event["type"] == "restaurants"
+    assert event["title"] == "Restaurants in Bengaluru"
+    assert "dishes" not in event
+    assert 1 <= len(event["restaurants"]) <= 6
+    ids = [card["restaurant_id"] for card in event["restaurants"]]
+    assert len(ids) == len(set(ids))
+    for card in event["restaurants"]:
+        assert set(card) == {"restaurant_id", "name", "cuisine", "rating", "city", "image"}
+        assert card["city"] == "Bengaluru"
+        assert card["image"] == restaurants[card["restaurant_id"]]["image"]
+        assert card["image"].startswith("/images/")
+        assert (ROOT / "web" / card["image"].lstrip("/")).is_file()
+
+    # Ambiguous phrasing that asks about a dish keeps showing dish cards.
+    for text in ("which restaurant has the best vada pav", "I want a burger",
+                 "order from Spice House 7, whatever they recommend"):
+        dish_event = agent.card_event("search_restaurants", {"result": found}, text)
+        assert dish_event["type"] == "cards", text
+        assert dish_event["dishes"], text
+    for text in ("show me restaurants in Bengaluru", "list restaurants",
+                 "best restaurants near me", "which restaurants are open?",
+                 "suggest some places to eat", "give me restaurant options"):
+        assert agent._wants_restaurant_list(text), text
+    assert not agent._wants_restaurant_list("which restaurant has the best vada pav")
+    assert not agent._wants_restaurant_list("order vada pav from a restaurant")
+
+    burgers = agent.card_event(
+        "search_restaurants",
+        {"result": shop.search(user, query="burger", limit=5)},
+        "I want a burger")
+    assert burgers["type"] == "cards"
+    assert burgers["dishes"] and all("burger" in d["name"].lower() for d in burgers["dishes"])
+
+
+def test_run_turn_emits_restaurant_cards_for_restaurant_list(monkeypatch):
+    user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
+                             "city": "Bengaluru", "budget": 500},
+                            email="restaurants-turn@example.com")
+    token = auth.issue_token(user)
+    agent.sessions.pop(user, None)
+    mcp = LocalMCP(user)
+    monkeypatch.setattr(agent, "mcp_session", lambda _token: _session(mcp))
+    install_fake_model(monkeypatch, [
+        tool_turn("search_restaurants", {"limit": 6}),
+        text_turn("Here are open Bengaluru restaurants — which menu should I open?"),
+    ])
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    import asyncio
+    asyncio.run(agent.run_turn(token, user, "list restaurants in Bengaluru", emit))
+    restaurant_events = [event for event in events if event["type"] == "restaurants"]
+    assert len(restaurant_events) == 1
+    assert not [event for event in events if event["type"] == "cards"]
+    cards = restaurant_events[0]["restaurants"]
+    assert 1 <= len(cards) <= 6
+    assert all("restaurant_id" in card and "city" in card for card in cards)
+    tool_index = next(i for i, e in enumerate(events)
+                      if e["type"] == "tool" and e["name"] == "search_restaurants")
+    card_index = next(i for i, e in enumerate(events) if e["type"] == "restaurants")
+    assert tool_index < card_index
 
 
 def test_replace_cart_switches_restaurant_only_when_safe():

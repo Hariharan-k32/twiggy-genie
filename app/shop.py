@@ -95,11 +95,16 @@ def search(user_id: int, query: str = "", cuisine: str = "", veg_only: bool = Fa
            min_spice: int = 1, limit: int = 10) -> list[dict]:
     user = _user(user_id)
     found: dict[str, dict] = {}
+    query = str(query or "").strip().lower()
+    # A simple plural ("burgers", "dosas") should match the singular dish name too.
+    needle = (query[:-1] if len(query) > 3 and query.endswith("s")
+              and not query.endswith("ss") else query)
     for dish in db.all_rows(DISH_SQL + " WHERE r.city=? ORDER BY d.rating DESC", user["city"]):
         if _blocked(user, dish):
             continue
         item = _view(user, dish)
-        if ((query and query.lower() not in f"{dish['name']} {dish['restaurant']}".lower())
+        haystack = f"{dish['name']} {dish['restaurant']}".lower()
+        if ((query and query not in haystack and needle not in haystack)
                 or (cuisine and cuisine.lower() != dish["cuisine"].lower())
                 or (veg_only and dish["veg_type"] != "veg")
                 or (max_price is not None and dish["price"] > max_price)

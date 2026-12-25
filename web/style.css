@@ -868,6 +868,8 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .food-actions .btn { flex: 1; padding: 7px 9px; font-size: 12px; border-radius: 10px; }
 .food-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); gap: 12px; width: 100%; }
 .food-grid .food-card { width: auto; }
+.restaurant-card .restaurant-rating { font-weight: 800; color: var(--brand-2); font-size: 12px; }
+.restaurant-card .food-actions .btn { flex: 1; }
 .surprise-chip { align-self: center; }
 
 /* Suggestions (inside the sidebar "Quick filters & picks" menu) */

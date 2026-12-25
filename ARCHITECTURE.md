@@ -57,16 +57,19 @@
   group summary attributes each member's dish quantity and subtotal (sum equals `total`), so the
   bill split is derived from stored lines with no payment step.
 - **Food cards and dataset images (feature 7):** every record in `data/restaurants.json`
-  (120) and `data/dishes.json` (3000) carries an `image` path pointing at a local photo in
+  (120) and `data/dishes.json` (3036: the 3000 original dishes plus 36 veg/chicken burger
+  options, three restaurants in each city) carries an `image` path pointing at a local photo in
   `web/images/`; the database schema and seed keep `image` columns (with an additive migration
-  for existing SQLite/Postgres tables). `app/images.py` validates explicit dataset paths and
-  keeps a dish-name/cuisine fallback plus `placeholder.svg`, with all photos credited in
-  `CREDITS.md` (Wikimedia Commons license links). The server adds `image` to suggestions, filter
-  results, favourites, group menus and the restaurant list; MCP tool outputs stay unchanged and
-  the agent looks up the dish photo when building chat cards. The card always prints
-  "Representative image", never claims the photo is the restaurant's dish, and falls back to the
-  placeholder on load error. `/images/{filename}` only serves allowlisted local names matching
-  a strict regex; no remote URLs.
+  for existing SQLite/Postgres tables). Dishes with multiple credited photos (Vada Pav at 15
+  restaurants, plus the burgers) rotate those photos per restaurant in the dataset so the same
+  dish does not repeat one identical image everywhere. `app/images.py` validates explicit
+  dataset paths and keeps a dish-name/cuisine fallback plus `placeholder.svg`, with all photos
+  credited in `CREDITS.md` (Wikimedia Commons license links). The server adds `image` to
+  suggestions, filter results, favourites, group menus and the restaurant list; MCP tool
+  outputs stay unchanged and the agent looks up the dish photo when building chat cards. The
+  card always prints "Representative image", never claims the photo is the restaurant's dish,
+  and falls back to the placeholder on load error. `/images/{filename}` only serves allowlisted
+  local names matching a strict regex; no remote URLs.
 - **Favourites (feature 8):** a `favorites(user_id, dish_id)` table. Adding re-checks the dish
   through `_blocked` (only currently safe dishes can be saved); listing re-checks each saved dish
   against the current profile and reports `available` plus a reason, so stricter profile edits
@@ -117,7 +120,11 @@
 - **Genie menu cards and cart switching:** `app/agent.py` converts `search_restaurants` and
   `get_menu` results into a safe `cards` SSE event containing only display fields
   (id, name, price, restaurant, rating, spice, eta, veg type, local image path) and the chat
-  renders them as normal food cards; raw tool rows are never sent to the browser. When
+  renders them as normal food cards; raw tool rows are never sent to the browser. Restaurant-list
+  requests (for example “show me restaurants in Bengaluru”, detected by `RESTAURANT_LIST` without
+  hijacking dish questions that merely mention a restaurant) produce a separate safe
+  `restaurants` SSE event (id, name, cuisine, city, rating, cuisine cover photo) rendered as
+  restaurant cards with a View menu button; dish requests keep dish cards. When
   `add_to_cart` fails because the cart holds another restaurant's dishes, the agent clears the
   old lines with explicit `add_to_cart` mode `set` quantity 0 calls and retries the add,
   emitting a `cart_swap` notice; if clearing fails the original error stands. The web Add

@@ -7,7 +7,9 @@ Images were scaled down by Wikimedia Commons' thumbnail service to 960 px wide; 
 them to fit cards with CSS `object-fit: cover`. No other edits were made.
 
 `data/dishes.json` assigns a local representative photo to every dish record, and
-`data/restaurants.json` assigns a local cuisine cover photo to every restaurant record. The
+`data/restaurants.json` assigns a local cuisine cover photo to every restaurant record. Dishes
+with several credited photos (Vada Pav and the burger options) rotate those photos across
+restaurants so the same dish does not show an identical picture at every restaurant. The
 top-level files (`dosa.jpg`, `biryani_veg.jpg`, etc.) are the original category photos; `dish_*`
 files are per-dish photos and `restaurant_*` files are per-cuisine covers (some covers reuse
 the same credited source photo as a matching dish).
@@ -29,6 +31,8 @@ the same credited source photo as a matching dish).
 | `dish_bhel_puri.jpg` | [Bhelpuri,_street_food_of_India.jpg](https://commons.wikimedia.org/wiki/File:Bhelpuri,_street_food_of_India.jpg) | Mahimaagarwal557 | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_butter_chicken.jpg` | [Butter_Chicken_&_Butter_Naan_-_Home_-_Chandigarh_-_India_-_0006.jpg](https://commons.wikimedia.org/wiki/File:Butter_Chicken_%26_Butter_Naan_-_Home_-_Chandigarh_-_India_-_0006.jpg) | Yuvraj Singh 97 | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_chettinad_chicken.jpg` | [Chettinad_Chicken_Fry-Home-AndhraPradesh-005.jpg](https://commons.wikimedia.org/wiki/File:Chettinad_Chicken_Fry-Home-AndhraPradesh-005.jpg) | M N Swarna | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `dish_chicken_burger.jpg` | [Chicken-burger-combo (1).jpg](https://commons.wikimedia.org/wiki/File:Chicken-burger-combo_(1).jpg) | Chikex | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `dish_chicken_burger_2.jpg` | [Hog's Chicken Burger, Hog's Breath Cafe Kelmscott, 2026 (01).jpg](https://commons.wikimedia.org/wiki/File:Hog%27s_Chicken_Burger,_Hog%27s_Breath_Cafe_Kelmscott,_2026_(01).jpg) | Bahnfrend | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_chicken_kathi_roll.jpg` | [Kolkata_Rolls.jpg](https://commons.wikimedia.org/wiki/File:Kolkata_Rolls.jpg) | Satyajit Dhawale (Satyajit888) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_chilli_paneer.jpg` | [Matar-Paneer.JPG](https://commons.wikimedia.org/wiki/File:Matar-Paneer.JPG) | Mdsmds0 | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_chocolate_brownie.jpg` | [Chocolatebrownie.JPG](https://commons.wikimedia.org/wiki/File:Chocolatebrownie.JPG) | Ɱ | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
@@ -57,6 +61,13 @@ the same credited source photo as a matching dish).
 | `dish_rogan_josh.jpg` | [Mutton_rogan_Josh_(kashmiri_cuisine).jpg](https://commons.wikimedia.org/wiki/File:Mutton_rogan_Josh_(kashmiri_cuisine).jpg) | Rajatsingh8808 | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_schezwan_fried_rice.jpg` | [Schezwan_fried_rice.jpg](https://commons.wikimedia.org/wiki/File:Schezwan_fried_rice.jpg) | Thamizhpparithi Maari | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_vada_pav.jpg` | [Vada_Pav-Indian_street_food.JPG](https://commons.wikimedia.org/wiki/File:Vada_Pav-Indian_street_food.JPG) | Rutvi Mistry | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `dish_vada_pav_2.jpg` | [VadaPaav.JPG](https://commons.wikimedia.org/wiki/File:VadaPaav.JPG) | Planetvyom | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `dish_vada_pav_3.jpg` | [Mumbai Vada Pav.jpg](https://commons.wikimedia.org/wiki/File:Mumbai_Vada_Pav.jpg) | Ask27 | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `dish_vada_pav_4.jpg` | [Vada pav with garlic.jpg](https://commons.wikimedia.org/wiki/File:Vada_pav_with_garlic.jpg) | Shreya13jain | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `dish_vada_pav_5.jpg` | [Indian Burger Vada Pav.jpg](https://commons.wikimedia.org/wiki/File:Indian_Burger_Vada_Pav.jpg) | Olivesil | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `dish_veg_burger.jpg` | [Vegetarian Burger with Fries.jpg](https://commons.wikimedia.org/wiki/File:Vegetarian_Burger_with_Fries.jpg) | Mokshjuneja | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `dish_veg_burger_2.jpg` | [Budapest, Istvánffi Veggie Burger, Duplaluxe burger.jpg](https://commons.wikimedia.org/wiki/File:Budapest,_Istv%C3%A1nffi_Veggie_Burger,_Duplaluxe_burger.jpg) | Christo | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `dish_veg_burger_3.jpg` | [Beyond Meat.jpg](https://commons.wikimedia.org/wiki/File:Beyond_Meat.jpg) | Ofer Kor | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_veg_hakka_noodles.jpg` | [Homemade_Chow_mein_with_shrimps_and_meat_with_a_choy_and_Choung.jpg](https://commons.wikimedia.org/wiki/File:Homemade_Chow_mein_with_shrimps_and_meat_with_a_choy_and_Choung.jpg) | Peachyeung316 | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_veg_manchurian.jpg` | [Veg_Manchurian.jpg](https://commons.wikimedia.org/wiki/File:Veg_Manchurian.jpg) | Sannidhishetty | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `restaurant_biryani.jpg` | ["Hyderabadi_Dum_Biryani".jpg](https://commons.wikimedia.org/wiki/File:%22Hyderabadi_Dum_Biryani%22.jpg) | Mahi Tatavarty | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |

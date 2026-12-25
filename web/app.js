@@ -766,6 +766,48 @@ function foodCard(dish, options = {}) {
   return card;
 }
 
+function restaurantCard(restaurant) {
+  const card = el("article", "food-card restaurant-card");
+  const photo = createFoodPhoto(restaurant);
+  card.append(photo);
+  const body = el("div", "food-body");
+  body.append(el("h4", "food-name", restaurant.name || "Restaurant"));
+  const sub = [restaurant.cuisine, restaurant.city].filter(Boolean).join(" · ");
+  if (sub) body.append(el("p", "food-restaurant", sub));
+  const meta = el("div", "food-meta");
+  meta.append(el("span", "restaurant-rating", `⭐ ${restaurant.rating}`));
+  body.append(meta);
+  const actions = el("div", "food-actions");
+  const view = el("button", "btn primary small restaurant-menu", "View menu");
+  view.type = "button";
+  view.addEventListener("click", () => {
+    sendMessage(`Show me the menu at ${restaurant.name} (${restaurant.restaurant_id})`);
+  });
+  actions.append(view);
+  body.append(actions);
+  card.append(body);
+  return card;
+}
+
+function renderRestaurantsMessage(data) {
+  const restaurants = Array.isArray(data && data.restaurants) ? data.restaurants : [];
+  if (!restaurants.length) return;
+  const msg = el("div", "msg bot cards-msg restaurants-msg");
+  const avatar = el("div", "avatar", "🧞");
+  avatar.setAttribute("aria-hidden", "true");
+  const bubble = el("div", "bubble cards-bubble restaurants-bubble");
+  const head = el("div", "cards-head");
+  head.append(el("div", "cards-title", data.title || "Restaurants for you"));
+  if (data.subtitle) head.append(el("div", "cards-subtitle", data.subtitle));
+  bubble.append(head);
+  const grid = el("div", "food-grid restaurant-grid");
+  restaurants.forEach((restaurant) => grid.append(restaurantCard(restaurant)));
+  bubble.append(grid);
+  msg.append(avatar, bubble);
+  $("chat").append(msg);
+  scrollChat();
+}
+
 function renderCardsMessage(data) {
   const dishes = Array.isArray(data && data.dishes) ? data.dishes : [];
   if (!dishes.length) return;
@@ -1905,13 +1947,15 @@ function startChat() {
   const p = profile || {};
   const name = p.email ? p.email.split("@")[0] : "there";
   const diet = (DIET_LABELS[p.diet] || p.diet || "veg").replace(/^\S+\s/, "");
+  const sample = p.diet === "veg" ? "spicy veg dinner under ₹350"
+    : p.diet === "jain" ? "light jain dinner under ₹350" : "spicy dinner under ₹350";
   const allergenNote = p.allergens && p.allergens.length
     ? ` (skipping ${p.allergens.map((a) => String(a).replace(/_/g, " ")).join(", ")})`
     : "";
   addBotMessage(
     `Hi ${name}! 👋 I'm Genie, your food concierge.\n\n` +
     `Tell me what you're craving — a dish, cuisine, budget or mood — and I'll find safe picks for your ${diet} profile${allergenNote}. ` +
-    `Try a suggested pick or quick filter in the sidebar, or ask something like **"spicy veg dinner under ₹350"**. I'll always show a preview before placing an order.`
+    `Try a suggested pick or quick filter in the sidebar, or ask something like **"${sample}"**. I'll always show a preview before placing an order.`
   );
 }
 
@@ -1958,6 +2002,11 @@ async function sendMessage(rawText) {
         bubble = null;
         reply = "";
         renderCardsMessage(event);
+      } else if (event.type === "restaurants") {
+        if (typing.isConnected) typing.remove();
+        bubble = null;
+        reply = "";
+        renderRestaurantsMessage(event);
       } else if (event.type === "cart_swap") {
         const from = event.from_restaurant || "your previous restaurant";
         const to = event.to_restaurant || "the new restaurant";
