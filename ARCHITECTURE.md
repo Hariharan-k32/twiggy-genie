@@ -204,7 +204,13 @@ helpers. `data/restaurants.json` and `data/dishes.json` are the source catalogue
   profile budget as `max_price` unless the user asked for a price limit. Restaurant-list requests
   (including misspellings like "how many restuarants in chennai") return a fresh batch of
   restaurant cards plus `matched_restaurant_count` for the total number of matching open
-  restaurants. No MCP tool schema or output changes.
+  restaurants. A pure list request with no dish or cuisine words ("show restaurants in Chennai",
+  "how many restaurants in Chennai", "show menu cards") is prefetched in code through the same
+  `search_restaurants` MCP tool before the model is called, so the restaurant cards (and the
+  matching tool event) appear even if the model forgets to call the tool; a redundant model call
+  for the same list reuses that result instead of showing a second batch. Any dish or cuisine
+  word in the request ("biryani restaurants in Chennai") keeps the normal model-driven search.
+  No MCP tool schema or output changes.
 - **Deterministic browse view (no model in the core path):** the left side of the app has two
   tabs. **🍽️ Browse food** is the default and is a normal food-ordering view built with DOM nodes
   only (`web/app.js`): it loads `GET /api/restaurants` for the profile's city, shows every open

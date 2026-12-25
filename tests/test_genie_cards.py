@@ -141,6 +141,40 @@ def test_run_turn_emits_restaurant_cards_for_restaurant_list(monkeypatch):
     assert tool_index < card_index
 
 
+def test_pure_restaurant_list_request_prefetches_cards_without_trusting_model(monkeypatch):
+    user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
+                             "city": "Chennai", "budget": 500},
+                            email="prefetch-restaurants@example.com")
+    token = auth.issue_token(user)
+    agent.sessions.pop(user, None)
+    mcp = LocalMCP(user)
+    monkeypatch.setattr(agent, "mcp_session", lambda _token: _session(mcp))
+    # The model only writes the intro; it never calls search_restaurants itself.
+    seen = install_fake_model(monkeypatch, [
+        text_turn("Here are open restaurants in Chennai — which menu should I open?"),
+    ])
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    import asyncio
+    asyncio.run(agent.run_turn(token, user, "show restaurants in chennai", emit))
+    restaurant_events = [event for event in events if event["type"] == "restaurants"]
+    assert len(restaurant_events) == 1
+    assert restaurant_events[0]["title"] == "Restaurants in Chennai"
+    assert 1 <= len(restaurant_events[0]["restaurants"]) <= 6
+    tool_messages = [json.loads(message["content"]) for message in seen]
+    assert any(isinstance(m, dict) and m.get("matched_restaurant_count", 0) > 6
+               for m in tool_messages)
+    # "show menu cards" is also a restaurant-list request; naming a restaurant is not.
+    assert agent._wants_restaurant_list("show menu cards")
+    assert agent._wants_restaurant_list("show me the menu")
+    assert not agent._wants_restaurant_list("open the menu at Spice House")
+    assert agent._strip_list_words("how many restaurants in Chennai") == ""
+    assert agent._strip_list_words("biryani restaurants in Chennai") == "biryani"
+
+
 def test_how_many_restaurants_request_returns_restaurant_cards_and_count():
     user = auth.create_user({"diet": "nonveg", "allergens": [],
                              "city": "Chennai", "budget": 500},

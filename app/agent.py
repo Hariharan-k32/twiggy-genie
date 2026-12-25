@@ -36,9 +36,30 @@ RESTAURANT_LIST = re.compile(
     r"\b" + _REST + r"\s+(?:options?|list|nearby|here)\b|"
     r"\b(?:all|top|best|which|what|any)\s+" + _REST_PLURAL + r"\b|"
     r"\bhow\s+many\s+" + _REST + r"\b|"
-    r"\b(?:places?|spots?)\s+to\s+eat\b",
+    r"\b(?:places?|spots?)\s+to\s+eat\b|"
+    r"\b(?:show|see|browse|list|open)\s+(?:me\s+|us\s+)?(?:the\s+|all\s+)?"
+    r"(?:menu\s+cards?|menus?)\b(?!\s+(?:of|at|for|from)\b)",
     re.IGNORECASE,
 )
+# Words that describe the browsing request itself, not a dish/cuisine filter. They are
+# stripped from a restaurant-list query so "how many restaurants in Chennai" means all
+# restaurants instead of a literal search for the phrase "how many restaurants".
+_LIST_QUERY_NOISE = {
+    "a", "all", "an", "any", "are", "around", "available", "best", "browse", "card", "cards",
+    "chennai", "city", "delhi", "do", "eat", "find", "food", "for", "give", "good", "great",
+    "have", "here", "how", "hyderabad", "in", "is", "list", "many", "me", "menu", "menus",
+    "mumbai", "my", "name", "near", "nearby", "nice", "of", "open", "option", "options",
+    "places", "please", "pune", "recommend", "restaurant", "restaurants", "restuarant",
+    "restuarants", "resturant", "resturants", "see", "show", "some", "spot", "spots",
+    "suggest", "that", "the", "there", "to", "top", "us", "veg", "what", "which", "you",
+    "your", "bengaluru", "bangalore",
+}
+
+
+def _strip_list_words(text) -> str:
+    """Keep only dish/cuisine words from a restaurant-list query (empty means 'all')."""
+    tokens = re.findall(r"[\w'-]+", str(text or "").lower())
+    return " ".join(token for token in tokens if token not in _LIST_QUERY_NOISE)
 PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in the user's language
 (English, Hindi or Hinglish).
 - Replies appear in a small chat bubble. Keep every reply to at most 2 short sentences
@@ -588,12 +609,26 @@ async def run_turn(token: str, user_id: int, text: str, emit) -> dict:
     streamed: list[str] = []
     try:
         async with state["lock"], mcp_session(token) as mcp:
+            # A pure restaurant-list request is prefetched below; a redundant model
+            # call for the same list then reuses this result instead of double-showing.
+            prefetched: dict = {}
 
             async def tool(name: str, args: dict) -> tuple[bool, dict | str]:
                 stats["tool_calls"] += 1
                 if name == "search_restaurants" and isinstance(args, dict):
                     # Over-fetch so previously shown cards can be skipped without running dry.
                     args = {**args, "limit": SEARCH_FETCH_LIMIT}
+                    if _wants_restaurant_list(text):
+                        # "how many restaurants in Chennai" is not a dish query: keep only
+                        # real dish/cuisine words so the model's literal phrase cannot
+                        # empty out the city's restaurant list.
+                        cleaned = _strip_list_words(args.get("query"))
+                        if cleaned != args.get("query"):
+                            args = {**args, "query": cleaned}
+                    if prefetched and not args.get("query"):
+                        await emit({"type": "tool", "name": name, "args": args, "ok": True,
+                                    "detail": ""})
+                        return True, prefetched["data"]
                 result = await mcp.call_tool(name, args)
                 ok = not result.is_error
                 data = result.content[0].text if result.is_error else result.structured_content
@@ -677,6 +712,20 @@ async def run_turn(token: str, user_id: int, text: str, emit) -> dict:
                       "parameters": t.input_schema}} for t in listed if t.name != "place_order"]
             history = _history(state["messages"])
             messages = [{"role": "system", "content": context(user_id, before, state)}, *history]
+            # Pure "show restaurants / how many restaurants / show menu cards" requests are
+            # answered from the same MCP tool without hoping the model calls it: run the
+            # search in code, show the restaurant cards, and hand the result to the model.
+            if _wants_restaurant_list(text) and not _strip_list_words(text):
+                call_args = {"query": "", "limit": SEARCH_FETCH_LIMIT}
+                ok, listed_data = await tool("search_restaurants", call_args)
+                prefetched["data"] = listed_data
+                call_id = "code_restaurant_list"
+                messages.append({"role": "assistant", "content": "", "tool_calls": [{
+                    "id": call_id, "type": "function",
+                    "function": {"name": "search_restaurants",
+                                 "arguments": json.dumps({"query": "", "limit": SEARCH_FETCH_LIMIT})}}]})
+                messages.append({"role": "tool", "tool_call_id": call_id,
+                                 "content": json.dumps(listed_data)})
             preview = None
             for _ in range(MAX_STEPS):
                 streamed.clear()

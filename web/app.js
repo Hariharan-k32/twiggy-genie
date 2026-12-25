@@ -832,7 +832,9 @@ function restaurantCard(restaurant) {
   const view = el("button", "btn primary small restaurant-menu", "View menu");
   view.type = "button";
   view.addEventListener("click", () => {
-    sendMessage(`Show me the menu at ${restaurant.name} (${restaurant.restaurant_id})`);
+    setView("browse");
+    if (restaurant.restaurant_id) openBrowseMenu(restaurant.restaurant_id);
+    else loadBrowseRestaurants();
   });
   actions.append(view);
   body.append(actions);

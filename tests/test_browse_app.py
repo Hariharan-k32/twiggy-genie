@@ -202,6 +202,11 @@ def test_browse_ui_is_dom_only_and_wired_to_the_new_routes():
     assert "innerHTML =" not in script and "innerHTML=" not in script
     assert not re.search(r"(?<![\w.$])(?:window\.)?(?:confirm|alert|prompt)\s*\(", script)
     assert script.count("confirmDialog({") == 4
+    # A restaurant card's "View menu" opens the real menu in the browse view, not a model turn.
+    rest_card = script[script.index("function restaurantCard("):script.index("function renderRestaurantsMessage(")]
+    assert "setView(\"browse\")" in rest_card
+    assert "openBrowseMenu(restaurant.restaurant_id)" in rest_card
+    assert "sendMessage(" not in rest_card
     # The new view still uses local images only; index.html keeps no external URLs.
     assert "http://" not in index and "https://" not in index
     assert "createFoodPhoto(" in script and "Representative image" in script
