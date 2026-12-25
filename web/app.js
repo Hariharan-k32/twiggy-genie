@@ -73,6 +73,52 @@ function toast(message, type) {
   }, 3200);
 }
 
+function confirmDialog(options = {}) {
+  const title = options.title || "Please confirm";
+  const message = options.message || "";
+  const confirmLabel = options.confirmLabel || "Confirm";
+  const cancelLabel = options.cancelLabel || "Cancel";
+  return new Promise((resolve) => {
+    const previous = document.activeElement;
+    const backdrop = el("div", "confirm-backdrop");
+    const dialog = el("div", "confirm-dialog");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-label", title);
+    const heading = el("h3", "confirm-title", title);
+    const body = el("p", "confirm-message", message);
+    const actions = el("div", "confirm-actions");
+    const cancel = el("button", "btn ghost", cancelLabel);
+    cancel.type = "button";
+    const accept = el("button", "btn " + (options.danger ? "danger" : "primary"), confirmLabel);
+    accept.type = "button";
+    actions.append(cancel, accept);
+    dialog.append(heading, body, actions);
+    backdrop.append(dialog);
+    document.body.append(backdrop);
+
+    function close(result) {
+      document.removeEventListener("keydown", onKey, true);
+      backdrop.remove();
+      if (previous && typeof previous.focus === "function") previous.focus();
+      resolve(result);
+    }
+    function onKey(event) {
+      if (event.key === "Escape") { event.preventDefault(); close(false); return; }
+      if (event.key !== "Tab") return;
+      event.preventDefault();
+      const next = event.shiftKey ? (document.activeElement === cancel ? accept : cancel)
+        : (document.activeElement === accept ? cancel : accept);
+      next.focus();
+    }
+    cancel.addEventListener("click", () => close(false));
+    accept.addEventListener("click", () => close(true));
+    backdrop.addEventListener("click", (event) => { if (event.target === backdrop) close(false); });
+    document.addEventListener("keydown", onKey, true);
+    setTimeout(() => cancel.focus(), 0);
+  });
+}
+
 async function api(path, body) {
   const headers = { "Content-Type": "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -702,9 +748,12 @@ async function addDishToCart(dish, button) {
     if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
     if (!response.ok) {
       if (response.status === 400 && /another restaurant/i.test(String(result.error || ""))) {
-        const confirmed = window.confirm(
-          `Your cart already has dishes from another restaurant. Replace them with ${dish.name}?`
-        );
+        const confirmed = await confirmDialog({
+          title: "Replace your cart?",
+          message: `Your cart already has dishes from another restaurant. Replace them with ${dish.name}?`,
+          confirmLabel: "Replace cart",
+          danger: true,
+        });
         if (!confirmed) return;
         button.textContent = "Replacing…";
         const replaceResponse = await api("/api/cart/replace", { dish_id: dish.dish_id, quantity: 1 });
@@ -1328,7 +1377,15 @@ function bindOrders() {
     const button = event.target.closest(".cancel-btn");
     if (!button) return;
     const orderId = Number(button.dataset.order);
-    if (!orderId || !window.confirm(`Cancel order #${orderId}?`)) return;
+    if (!orderId) return;
+    const confirmed = await confirmDialog({
+      title: `Cancel order #${orderId}?`,
+      message: "This cannot be undone. You will need to place a new order if you change your mind.",
+      confirmLabel: "Cancel order",
+      cancelLabel: "Keep order",
+      danger: true,
+    });
+    if (!confirmed) return;
     button.disabled = true;
     try {
       const response = await api(`/api/orders/${orderId}/cancel`, {});
@@ -1625,9 +1682,23 @@ function renderGroup(g) {
     confirm.type = "button";
     confirm.disabled = !items.length || (g.issues || []).length > 0 || g.restaurant_closed;
     confirm.addEventListener("click", async () => {
-      if (!window.confirm(`Place this group order for ₹${g.total}?`)) return;
       const highValue = g.total > 2000;
-      if (highValue && !window.confirm("This group order is above ₹2,000. Confirm a second time to place it?")) return;
+      const place = await confirmDialog({
+        title: "Place this group order?",
+        message: `Place this group order for ₹${g.total}? Every member's dishes will be ordered together.`,
+        confirmLabel: `Place order (₹${g.total})`,
+      });
+      if (!place) return;
+      if (highValue) {
+        const second = await confirmDialog({
+          title: "Confirm high-value group order",
+          message: "This group order is above ₹2,000. Confirm a second time to place it?",
+          confirmLabel: "Yes, place it",
+          cancelLabel: "Go back",
+          danger: true,
+        });
+        if (!second) return;
+      }
       confirm.disabled = true;
       const data = await groupRequest(`/api/groups/${encodeURIComponent(g.group_id)}/confirm`,
         { confirm_high_value: highValue });

@@ -7,12 +7,13 @@ Images were scaled down by Wikimedia Commons' thumbnail service to 960 px wide; 
 them to fit cards with CSS `object-fit: cover`. No other edits were made.
 
 `data/dishes.json` assigns a local representative photo to every dish record, and
-`data/restaurants.json` assigns a local cuisine cover photo to every restaurant record. Dishes
-with several credited photos (Vada Pav and the burger options) rotate those photos across
-restaurants so the same dish does not show an identical picture at every restaurant. The
-top-level files (`dosa.jpg`, `biryani_veg.jpg`, etc.) are the original category photos; `dish_*`
-files are per-dish photos and `restaurant_*` files are per-cuisine covers (some covers reuse
-the same credited source photo as a matching dish).
+`data/restaurants.json` assigns a local cuisine cover photo to every restaurant record. Every
+base dish maps to a distinct credited photo, so two different dishes never share the same
+picture. Dishes with several credited photos (Vada Pav and the burger options) rotate those
+photos across restaurants so the same dish does not show an identical picture at every
+restaurant. The top-level files (`dosa.jpg`, `biryani_veg.jpg`, etc.) are the original
+category photos; `dish_*` files are per-dish photos and `restaurant_*` files are per-cuisine
+covers (some covers reuse the same credited source photo as a matching dish).
 
 | Local file | Wikimedia Commons source | Author | License |
 |---|---|---|---|
@@ -34,12 +35,12 @@ the same credited source photo as a matching dish).
 | `dish_chicken_burger.jpg` | [Chicken-burger-combo (1).jpg](https://commons.wikimedia.org/wiki/File:Chicken-burger-combo_(1).jpg) | Chikex | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_chicken_burger_2.jpg` | [Hog's Chicken Burger, Hog's Breath Cafe Kelmscott, 2026 (01).jpg](https://commons.wikimedia.org/wiki/File:Hog%27s_Chicken_Burger,_Hog%27s_Breath_Cafe_Kelmscott,_2026_(01).jpg) | Bahnfrend | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_chicken_kathi_roll.jpg` | [Kolkata_Rolls.jpg](https://commons.wikimedia.org/wiki/File:Kolkata_Rolls.jpg) | Satyajit Dhawale (Satyajit888) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
-| `dish_chilli_paneer.jpg` | [Matar-Paneer.JPG](https://commons.wikimedia.org/wiki/File:Matar-Paneer.JPG) | Mdsmds0 | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `dish_chilli_paneer.jpg` | [ChilliPaneer HomeMade Mumbai.jpg](https://commons.wikimedia.org/wiki/File:ChilliPaneer_HomeMade_Mumbai.jpg) | Shah Naisargi | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_chocolate_brownie.jpg` | [Chocolatebrownie.JPG](https://commons.wikimedia.org/wiki/File:Chocolatebrownie.JPG) | Ɱ | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
 | `dish_crab_masala.jpg` | [Caril_de_caranguejo.jpg](https://commons.wikimedia.org/wiki/File:Caril_de_caranguejo.jpg) | Adriao | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
 | `dish_dabeli.jpg` | [Daabeli.JPG](https://commons.wikimedia.org/wiki/File:Daabeli.JPG) | Kanikatwl | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_dal_makhani.jpg` | [Punjabi_style_Dal_Makhani.jpg](https://commons.wikimedia.org/wiki/File:Punjabi_style_Dal_Makhani.jpg) | Radhikamprabhu82 | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
-| `dish_egg_biryani.jpg` | ["Hyderabadi_Dum_Biryani".jpg](https://commons.wikimedia.org/wiki/File:%22Hyderabadi_Dum_Biryani%22.jpg) | Mahi Tatavarty | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `dish_egg_biryani.jpg` | [Hyderabadi egg biryani.jpg](https://commons.wikimedia.org/wiki/File:Hyderabadi_egg_biryani.jpg) | Ravi Dwivedi | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_egg_fried_rice.jpg` | [Chinese_fried_rice_by_stu_spivack_in_Cleveland,_OH.jpg](https://commons.wikimedia.org/wiki/File:Chinese_fried_rice_by_stu_spivack_in_Cleveland,_OH.jpg) | stu_spivack from C & Y Chinese Restaurant in Cleveland's Chinatown, Ohio | [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/) |
 | `dish_fish_fry.jpg` | [Fish_fry_(16305359697).jpg](https://commons.wikimedia.org/wiki/File:Fish_fry_(16305359697).jpg) | goanfishcurryrice3 | [CC BY-SA 2.0](https://creativecommons.org/licenses/by-sa/2.0/) |
 | `dish_fruit_custard.jpg` | [Custard.jpg](https://commons.wikimedia.org/wiki/File:Custard.jpg) | Interiot (Wikimedia Commons) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
@@ -51,6 +52,8 @@ the same credited source photo as a matching dish).
 | `dish_medu_vada.jpg` | [Medu_Vada.JPG](https://commons.wikimedia.org/wiki/File:Medu_Vada.JPG) | Lubnakarim06 | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_millet_khichdi.jpg` | [Dall_Khichdi.jpg](https://commons.wikimedia.org/wiki/File:Dall_Khichdi.jpg) | Rpande | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_mutton_biryani.jpg` | ["Hyderabadi_Dum_Biryani".jpg](https://commons.wikimedia.org/wiki/File:%22Hyderabadi_Dum_Biryani%22.jpg) | Mahi Tatavarty | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `dish_mysore_masala_dosa.jpg` | [Mysore Masala Dosa 2026 01.jpg](https://commons.wikimedia.org/wiki/File:Mysore_Masala_Dosa_2026_01.jpg) | Shruti.shah | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| `dish_paneer_biryani.jpg` | [Paneer Biriyani.jpg](https://commons.wikimedia.org/wiki/File:Paneer_Biriyani.jpg) | Yakshitha | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_paneer_tikka_salad.jpg` | [Paneer_tikka.jpg](https://commons.wikimedia.org/wiki/File:Paneer_tikka.jpg) | Meghana Mohanty | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_pani_puri.jpg` | [Pani_Puri1.JPG](https://commons.wikimedia.org/wiki/File:Pani_Puri1.JPG) | Sruthi612 | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 | `dish_peanut_chikki.jpg` | [Peanut_Chikki.JPG](https://commons.wikimedia.org/wiki/File:Peanut_Chikki.JPG) | Zeel Patel | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |

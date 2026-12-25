@@ -47,18 +47,21 @@ PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in t
   short question about adding a dish. When the user asks to list restaurants, the app shows
   restaurant cards instead of dish cards: introduce them as restaurants in their city and ask
   which menu to open.
-- The app never shows the same dish card or restaurant card twice in one chat: tool results
-  you receive already omit cards shown earlier, and each search shows at most 6 cards (at most
-  8 for a menu). Never try to bring back or describe earlier cards. If a tool result includes
+- The app never shows the same dish card or restaurant card twice in one chat, and never shows
+  two cards for the same base dish (the same dish with another variant name, or at another
+  restaurant). Tool results you receive already omit cards shown earlier, and each search
+  shows at most 6 cards (at most 8 for a menu), each from a different base dish with its own
+  photo. Never try to bring back or describe earlier cards. If a tool result includes
   "already_shown": true, briefly say you have already shown those options and suggest a
   different dish, cuisine, budget or filter instead of repeating them.
 - The user's profile is fixed. Never suggest, offer or ask about anything that conflicts with
   their diet or allergens (e.g. never mention non-veg for a veg profile). If the user asks for
   something not allowed, say it is not available for their profile and offer a safe alternative.
 - When the user names any food, cuisine or restaurant (even with a small typo), or asks to list
-  restaurants, call search_restaurants immediately with the right filters (e.g. cuisine,
-  veg_only, max_price). Do not ask permission or a clarifying question first. Use get_menu
-  only for the one restaurant the user names or picks; never call it for every search result.
+  restaurants, call search_restaurants immediately with the right filters (e.g. the requested
+  dish as query, cuisine, veg_only, max_price). Do not ask permission or a clarifying question
+  first. Use get_menu only for the one restaurant the user names or picks; never call it for
+  every search result. Always show the dishes that match what the user actually asked for.
 - Users may ask for foods that are not on the menu (for example pizza or momos). If a
   search returns no matching dishes, say plainly it is not on the menu here and call
   search_restaurants again for a related dish or safe alternative they can order instead of
@@ -83,8 +86,32 @@ HISTORY_CHARS = 600
 
 def new_session() -> dict:
     return {"messages": [], "pending": None, "budget": None, "lock": asyncio.Lock(),
-            "shown_dishes": set(), "shown_restaurants": set(),
+            "shown_dishes": set(), "shown_bases": set(), "shown_restaurants": set(),
             "recent_dishes": [], "recent_restaurants": []}
+
+
+# Variant suffixes used by the catalogue; two dishes sharing a base name are the same dish.
+VARIANT_RE = re.compile(r"\s*\((?:combo|large|regular|special|deluxe|family)\)\s*$", re.I)
+
+
+def _dish_base(name: str) -> str:
+    """Normalized base dish name shared by all variants and restaurants."""
+    return VARIANT_RE.sub("", str(name or "").strip()).strip().lower()
+
+
+def _unique_cards(cards: list[dict], limit: int) -> list[dict]:
+    """Keep one card per base dish and per image path, in the order already ranked."""
+    picked, bases, images = [], set(), set()
+    for card in cards:
+        base = _dish_base(card["name"])
+        if base in bases or card["image"] in images:
+            continue
+        bases.add(base)
+        images.add(card["image"])
+        picked.append(card)
+        if len(picked) == limit:
+            break
+    return picked
 
 
 sessions: dict[int, dict] = defaultdict(new_session)
@@ -188,7 +215,7 @@ def card_event(name: str, data, user_text: str = "") -> dict | None:
                 if card:
                     cards.append(card)
         cards.sort(key=lambda card: (-card["rating"], card["name"].lower()))
-        cards = cards[:6]
+        cards = _unique_cards(cards, DISH_CARD_LIMIT)
         title = "Top picks from Genie"
         subtitle = "Menus filtered for your diet and allergens"
     elif name == "get_menu":
@@ -199,7 +226,8 @@ def card_event(name: str, data, user_text: str = "") -> dict | None:
             card = _card_dish(dish, restaurant)
             if card:
                 cards.append(card)
-        cards = cards[:8]
+        cards.sort(key=lambda card: (-card["rating"], card["name"].lower()))
+        cards = _unique_cards(cards, MENU_CARD_LIMIT)
         title = f"{restaurant} menu" if restaurant else "Menu"
         subtitle = "Dishes you can safely order"
     else:
@@ -229,6 +257,7 @@ def _fresh_tool_data(name: str, data, user_text: str, state: dict):
     """
     payload = _unwrap_result(data)
     shown_dishes = state.setdefault("shown_dishes", set())
+    shown_bases = state.setdefault("shown_bases", set())
     shown_restaurants = state.setdefault("shown_restaurants", set())
     recent_dishes = state.setdefault("recent_dishes", [])
     recent_restaurants = state.setdefault("recent_restaurants", [])
@@ -268,7 +297,7 @@ def _fresh_tool_data(name: str, data, user_text: str, state: dict):
                          "restaurants and suggest opening a menu card or trying another cuisine.")
             return _with_meta(data, [])
 
-        candidates = []
+        candidates, any_known = [], False
         for entry in groups:
             if not isinstance(entry, dict):
                 continue
@@ -276,23 +305,33 @@ def _fresh_tool_data(name: str, data, user_text: str, state: dict):
             for dish in entry.get("dishes") or []:
                 if not isinstance(dish, dict):
                     continue
-                dish_id = str(dish.get("dish_id") or "").strip()
-                if not dish_id or dish_id in shown_dishes:
-                    continue
                 card = _card_dish(dish, restaurant)
-                if card:
-                    candidates.append((card, entry, dish))
-        candidates.sort(key=lambda item: (-item[0]["rating"], item[0]["name"].lower()))
-        picked, chosen = [], set()
+                if not card:
+                    continue
+                base = _dish_base(card["name"])
+                if card["dish_id"] in shown_dishes or base in shown_bases:
+                    any_known = True
+                    continue
+                candidates.append((card, entry, dish))
+        candidates.sort(key=lambda item: (-item[0]["rating"], item[0]["name"].lower(),
+                                          item[0]["dish_id"]))
+        # At most one card per base dish and per image path in a batch, so two variants
+        # of the same dish (or two restaurants serving it) never appear together.
+        picked, chosen_ids, chosen_bases, chosen_images = [], set(), set(), set()
         for card, entry, dish in candidates:
-            if card["dish_id"] in chosen:
+            base = _dish_base(card["name"])
+            if (card["dish_id"] in chosen_ids or base in chosen_bases
+                    or card["image"] in chosen_images):
                 continue
-            chosen.add(card["dish_id"])
+            chosen_ids.add(card["dish_id"])
+            chosen_bases.add(base)
+            chosen_images.add(card["image"])
             picked.append((card, entry, dish))
             if len(picked) == DISH_CARD_LIMIT:
                 break
         if picked:
-            shown_dishes.update(chosen)
+            shown_dishes.update(chosen_ids)
+            shown_bases.update(chosen_bases)
             for card, _, _ in picked:
                 recent_dishes.append({"dish_id": card["dish_id"], "name": card["name"],
                                       "restaurant": card["restaurant"]})
@@ -308,17 +347,13 @@ def _fresh_tool_data(name: str, data, user_text: str, state: dict):
                     order.append(rid)
                 grouped[rid]["dishes"].append(dish)
             return _with_meta(data, [grouped[rid] for rid in order])
-        all_ids = [str(dish.get("dish_id") or "").strip()
-                   for entry in groups if isinstance(entry, dict)
-                   for dish in (entry.get("dishes") or []) if isinstance(dish, dict)]
-        if any(dish_id and dish_id not in shown_dishes for dish_id in all_ids):
-            return _with_meta(data, [])
-        if all_ids:
+        if any_known:
             return _with_meta(
                 data, [], already_shown=True,
-                note="Every matching dish returned was already shown earlier in this chat. Do not "
-                     "repeat them; briefly say you have already shown those options and suggest a "
-                     "different dish, cuisine, budget or filter.")
+                note="Every matching dish returned was already shown earlier in this chat "
+                     "(including the same base dish under another variant or at another "
+                     "restaurant). Do not repeat them; briefly say you have already shown "
+                     "those options and suggest a different dish, cuisine, budget or filter.")
         return _with_meta(data, [])
 
     if name == "get_menu":
@@ -326,29 +361,41 @@ def _fresh_tool_data(name: str, data, user_text: str, state: dict):
             return data
         dishes = payload.get("dishes") if isinstance(payload.get("dishes"), list) else []
         restaurant = str(payload.get("name") or "").strip()
-        fresh, chosen, seen_ids = [], set(), []
+        candidates, any_known = [], False
         for dish in dishes:
             if not isinstance(dish, dict):
                 continue
-            dish_id = str(dish.get("dish_id") or "").strip()
-            if not dish_id or not _card_dish(dish, restaurant):
+            card = _card_dish(dish, restaurant)
+            if not card:
                 continue
-            seen_ids.append(dish_id)
-            if dish_id in shown_dishes or dish_id in chosen:
+            if card["dish_id"] in shown_dishes or _dish_base(card["name"]) in shown_bases:
+                any_known = True
                 continue
-            chosen.add(dish_id)
+            candidates.append((card, dish))
+        candidates.sort(key=lambda item: (-item[0]["rating"], item[0]["name"].lower(),
+                                          item[0]["dish_id"]))
+        fresh, chosen_ids, chosen_bases, chosen_images = [], set(), set(), set()
+        for card, dish in candidates:
+            base = _dish_base(card["name"])
+            if (card["dish_id"] in chosen_ids or base in chosen_bases
+                    or card["image"] in chosen_images):
+                continue
+            chosen_ids.add(card["dish_id"])
+            chosen_bases.add(base)
+            chosen_images.add(card["image"])
             fresh.append(dish)
             if len(fresh) == MENU_CARD_LIMIT:
                 break
         if fresh:
-            shown_dishes.update(chosen)
+            shown_dishes.update(chosen_ids)
+            shown_bases.update(chosen_bases)
             for dish in fresh:
-                recent_dishes.append({"dish_id": str(dish.get("dish_id") or ""),
-                                      "name": str(dish.get("name") or ""),
+                card = _card_dish(dish, restaurant)
+                recent_dishes.append({"dish_id": card["dish_id"], "name": card["name"],
                                       "restaurant": restaurant})
             del recent_dishes[:-12]
             return _with_meta(data, {**payload, "dishes": fresh})
-        if seen_ids:
+        if any_known:
             return _with_meta(
                 data, {**payload, "dishes": []}, already_shown=True,
                 note="All dishes on this menu were already shown earlier in this chat. Do not "
@@ -428,6 +475,7 @@ async def run_turn(token: str, user_id: int, text: str, emit) -> dict:
     """Handle one user message. Returns usage statistics for the evals."""
     state = sessions[user_id]
     state.setdefault("shown_dishes", set())
+    state.setdefault("shown_bases", set())
     state.setdefault("shown_restaurants", set())
     state.setdefault("recent_dishes", [])
     state.setdefault("recent_restaurants", [])

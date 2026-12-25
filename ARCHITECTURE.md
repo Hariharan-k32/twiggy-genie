@@ -57,13 +57,18 @@
   group summary attributes each member's dish quantity and subtotal (sum equals `total`), so the
   bill split is derived from stored lines with no payment step.
 - **Food cards and dataset images (feature 7):** every record in `data/restaurants.json`
-  (240: 40 in each of the 6 cities) and `data/dishes.json` (6072: 1012 per city, doubling the
-  3036-dish catalogue across the 120 added restaurants, including 72 veg/chicken burger
-  options across every city) carries an `image` path pointing at a local photo in
-  `web/images/`; the database schema and seed keep `image` columns (with an additive migration
-  for existing SQLite/Postgres tables). Dishes with multiple credited photos (Vada Pav at 30
-  restaurants, plus the burgers) rotate those photos per restaurant in the dataset so the same
-  dish does not repeat one identical image everywhere. `app/images.py` validates explicit
+  (240: 40 in each of the 6 cities) and `data/dishes.json` (6072: 1012 per city, including 72
+  veg/chicken burger options and 124 Vada Pav dishes across every city) carries an `image` path
+  pointing at a local photo in `web/images/`; the database schema and seed keep `image` columns
+  (with an additive migration for existing SQLite/Postgres tables). Every city has at least one
+  open restaurant in each of the 8 cuisines, and all 48 base dishes can be ordered at an open
+  restaurant in every city: 17 name-affinity cuisine reassignments across the six cities give
+  each city full cuisine coverage, every non-burger restaurant serves all base dishes of its
+  cuisine as 25 unique-named variants, and the 36 burger restaurants add Veg Burger and Chicken
+  Burger for 27 dishes. Each base dish maps to its own credited photo, so two different
+  displayed dishes never share an image; dishes with several credited photos (Vada Pav at 30
+  restaurants, plus the burgers) rotate those photos per restaurant so the same dish does not
+  repeat one identical image everywhere. `app/images.py` validates explicit
   dataset paths and keeps a dish-name/cuisine fallback plus `placeholder.svg`, with all photos
   credited in `CREDITS.md` (Wikimedia Commons license links). The server adds `image` to
   suggestions, filter results, favourites, group menus and the restaurant list; MCP tool
@@ -129,16 +134,23 @@
   `add_to_cart` fails because the cart holds another restaurant's dishes, the agent clears the
   old lines with explicit `add_to_cart` mode `set` quantity 0 calls and retries the add,
   emitting a `cart_swap` notice; if clearing fails the original error stands. The web Add
-  button offers a confirmation and calls `POST /api/cart/replace`, which runs the same `_blocked`
-  safety checks before touching the old cart. The prompt tells Genie to keep replies to two
-  short sentences, not to repeat card dishes/restaurants, and never to write Markdown tables;
-  `renderRich` in `web/app.js` still parses any Markdown table into a small scrollable DOM table
-  instead of showing raw pipes. Shown dish and restaurant card ids are tracked per chat session
-  in `app/agent.py`: each `search_restaurants` call over-fetches up to 50 candidates, `get_menu`
-  results are filtered to unseen dishes (at most 6 cards per search and 8 per menu), and only
-  cards actually emitted are marked shown. When every matching item was already shown, the
-  filtered tool result returns `already_shown: true` with a note so the model suggests another
-  dish, cuisine, budget or filter instead of repeating cards. No MCP tool schema or output changes.
+  button asks through an in-page confirmation dialog (`confirmDialog` in `web/app.js`, also used
+  for cancelling an order and placing group orders, including the second high-value group
+  confirmation — there are no native browser popups) and calls `POST /api/cart/replace`, which
+  runs the same `_blocked` safety checks before touching the old cart. The prompt tells Genie
+  to keep replies to two short sentences, not to repeat card dishes/restaurants, and never to
+  write Markdown tables; `renderRich` in `web/app.js` still parses any Markdown table into a
+  small scrollable DOM table instead of showing raw pipes. Shown dish ids, normalized base dish
+  names and restaurant card ids are tracked per chat session in `app/agent.py`: each
+  `search_restaurants` call over-fetches up to 50 candidates, tool results are filtered to
+  unseen base dishes, and a batch or later turn never shows two cards for the same base dish
+  (the same dish under another variant name or at another restaurant) or shares one image path
+  (at most 6 cards per search and 8 per menu); only cards actually emitted are marked shown.
+  `shop.search` ranks dish-name matches above restaurant-name-only fallback matches and returns
+  at most three dishes per restaurant from distinct base dishes, so the asked-for dish surfaces.
+  When every matching item was already shown, the filtered tool result returns
+  `already_shown: true` with a note so the model suggests another dish, cuisine, budget or
+  filter instead of repeating cards. No MCP tool schema or output changes.
 - **Premium local-only design:** the login hero and app shell use a warm editorial design system
   (serif display headings, glass surfaces, local gradients and shadows) with light/dark themes,
   responsive layouts and a six-city showcase, all from `web/style.css` with no external assets,

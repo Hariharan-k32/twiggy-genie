@@ -208,6 +208,47 @@ h1, h2, h3, h4 { margin: 0; letter-spacing: -.02em; }
 .toast.error { border-left-color: var(--danger); }
 .toast.info { border-left-color: var(--gold); }
 
+/* ---------- Confirmation dialog (replaces native browser popups) ---------- */
+.confirm-backdrop {
+  position: fixed; inset: 0; z-index: 120;
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px;
+  background: rgba(18, 10, 4, .5);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: confirmFade .16s ease-out both;
+}
+.confirm-dialog {
+  width: min(420px, 100%);
+  padding: 22px 22px 18px;
+  border-radius: 22px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  animation: confirmPop .2s cubic-bezier(.2, .8, .2, 1) both;
+}
+.confirm-title { font-size: 19px; line-height: 1.25; font-weight: 700; }
+.confirm-message {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 14px; line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+.confirm-actions .btn { flex: 1 1 130px; }
+.btn.danger {
+  background: var(--danger);
+  color: #fff;
+  box-shadow: 0 12px 26px -14px rgba(207, 56, 56, .75), inset 0 1px 0 rgba(255, 255, 255, .25);
+}
+.btn.danger:hover:not(:disabled) { filter: brightness(1.06); transform: translateY(-1.5px); }
+@keyframes confirmFade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes confirmPop {
+  from { opacity: 0; transform: translateY(10px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+
 /* ---------- Buttons ---------- */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;

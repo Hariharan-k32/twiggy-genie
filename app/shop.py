@@ -90,33 +90,62 @@ def _view(user, dish) -> dict:
     }
 
 
+def _search_needle(query: str) -> str:
+    """A simple plural ("burgers", "dosas") should also match the singular dish name."""
+    return (query[:-1] if len(query) > 3 and query.endswith("s")
+            and not query.endswith("ss") else query)
+
+
+def _search_match(query: str, needle: str, text: str) -> bool:
+    """Whole-phrase, singular or all-words match (so "veg biryani" finds Veg Dum Biryani)."""
+    if query in text or needle in text:
+        return True
+    words = query.split()
+    return len(words) > 1 and all(_search_needle(word) in text for word in words)
+
+
+def _dish_base(name: str) -> str:
+    """Base dish name without a variant suffix; used to avoid repeating the same dish."""
+    return str(name or "").split(" (", 1)[0].strip().lower()
+
+
 def search(user_id: int, query: str = "", cuisine: str = "", veg_only: bool = False,
            max_price: int | None = None, min_rating: float = 0, max_eta: int | None = None,
            min_spice: int = 1, limit: int = 10) -> list[dict]:
     user = _user(user_id)
     found: dict[str, dict] = {}
-    query = str(query or "").strip().lower()
-    # A simple plural ("burgers", "dosas") should match the singular dish name too.
-    needle = (query[:-1] if len(query) > 3 and query.endswith("s")
-              and not query.endswith("ss") else query)
+    query = " ".join(str(query or "").strip().lower().split())
+    needle = _search_needle(query)
+    dish_hits, name_hits = [], []
     for dish in db.all_rows(DISH_SQL + " WHERE r.city=? ORDER BY d.rating DESC", user["city"]):
         if _blocked(user, dish):
             continue
-        item = _view(user, dish)
-        haystack = f"{dish['name']} {dish['restaurant']}".lower()
-        if ((query and query not in haystack and needle not in haystack)
-                or (cuisine and cuisine.lower() != dish["cuisine"].lower())
+        if ((cuisine and cuisine.lower() != dish["cuisine"].lower())
                 or (veg_only and dish["veg_type"] != "veg")
                 or (max_price is not None and dish["price"] > max_price)
                 or dish["restaurant_rating"] < min_rating
-                or (max_eta is not None and item["eta_minutes"] > max_eta)
                 or dish["spice_level"] < min_spice):
             continue
+        item = _view(user, dish)
+        if max_eta is not None and item["eta_minutes"] > max_eta:
+            continue
+        if not query or _search_match(query, needle, dish["name"].lower()):
+            dish_hits.append((dish, item))
+        elif _search_match(query, needle, dish["restaurant"].lower()):
+            # Restaurant-name matches are only a fallback: a search for "dosa" should not
+            # return an unrelated dish just because a restaurant is called "Dosa House".
+            name_hits.append((dish, item))
+    rows = dish_hits if dish_hits or not query else name_hits
+    for dish, item in rows:
         entry = found.setdefault(dish["restaurant_id"], {
             "restaurant_id": dish["restaurant_id"], "name": dish["restaurant"],
             "cuisine": dish["cuisine"], "rating": dish["restaurant_rating"], "dishes": []})
-        if len(entry["dishes"]) < 3:
+        base = _dish_base(dish["name"])
+        if len(entry["dishes"]) < 3 and base not in entry.setdefault("_bases", set()):
+            entry["_bases"].add(base)
             entry["dishes"].append(item)
+    for entry in found.values():
+        entry.pop("_bases", None)
     ranked = sorted(found.values(), key=lambda e: -e["rating"])
     return ranked[: max(1, min(limit, 50))]
 

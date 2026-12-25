@@ -1,4 +1,5 @@
 """Tests for Genie menu cards in chat, one-restaurant cart switching, and API safety."""
+import hashlib
 import json
 import os
 from collections import deque
@@ -146,23 +147,34 @@ def test_fresh_tool_data_never_repeats_shown_dishes():
                             email="dedupe-dishes@example.com")
     state = agent.new_session()
     raw = {"result": shop.search(user, limit=agent.SEARCH_FETCH_LIMIT)}
-    expected = {dish["dish_id"] for group in raw["result"] for dish in group["dishes"]}
+    expected = {agent._dish_base(dish["name"])
+                for group in raw["result"] for dish in group["dishes"]}
     assert len(expected) > 12
-    seen = []
+    seen_bases, seen_ids = set(), set()
     for _ in range(len(expected) + 2):
         data = agent._fresh_tool_data("search_restaurants", raw, "anything", state)
         event = agent.card_event("search_restaurants", data, "anything")
         if event is None:
             assert data["already_shown"] is True and data["result"] == []
             break
-        ids = [dish["dish_id"] for dish in event["dishes"]]
+        cards = event["dishes"]
+        ids = [dish["dish_id"] for dish in cards]
+        bases = [agent._dish_base(dish["name"]) for dish in cards]
+        images = [dish["image"] for dish in cards]
         assert ids and len(ids) == len(set(ids))
-        assert not set(ids) & set(seen)
-        seen.extend(ids)
+        assert len(bases) == len(set(bases)) == len(ids)
+        assert len(images) == len(set(images)) == len(ids)
+        assert not set(ids) & seen_ids
+        assert not set(bases) & seen_bases
+        returned = [dish for group in data["result"] for dish in group["dishes"]]
+        assert {agent._dish_base(dish["name"]) for dish in returned} == set(bases)
+        seen_ids.update(ids)
+        seen_bases.update(bases)
     else:
         pytest.fail("search never reported that all matching dishes were already shown")
-    assert set(seen) == expected
-    assert state["shown_dishes"] == expected
+    assert seen_bases == expected
+    assert state["shown_bases"] == expected
+    assert state["shown_dishes"] == seen_ids
 
 
 def test_fresh_tool_data_never_repeats_shown_restaurants():
@@ -192,29 +204,109 @@ def test_fresh_tool_data_never_repeats_shown_restaurants():
 
 
 def test_fresh_tool_data_never_repeats_shown_menu_dishes():
-    user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
+    user = auth.create_user({"diet": "nonveg", "allergens": [],
                              "city": "Delhi", "budget": 500},
                             email="dedupe-menu@example.com")
     state = agent.new_session()
     raw = {"result": shop.search(user, limit=agent.SEARCH_FETCH_LIMIT)}
-    menu = next(menu for group in raw["result"]
-                if len((menu := shop.menu(user, group["restaurant_id"]))["dishes"])
-                > agent.MENU_CARD_LIMIT)
-    expected = {dish["dish_id"] for dish in menu["dishes"]}
-    seen = []
+    # Pick a full menu with more base dishes than fit in one batch (8 + 2 burgers).
+    menu = None
+    for group in raw["result"]:
+        candidate = shop.menu(user, group["restaurant_id"])
+        if len({agent._dish_base(dish["name"]) for dish in candidate["dishes"]}) > (
+                agent.MENU_CARD_LIMIT):
+            menu = candidate
+            break
+    assert menu is not None
+    expected = {agent._dish_base(dish["name"]) for dish in menu["dishes"]}
+    # Menus carry several variants of the same base dish; only one card per base is shown.
+    assert len(expected) == agent.MENU_CARD_LIMIT + 2
+    assert len(menu["dishes"]) > len(expected)
+    seen_bases, seen_ids = set(), set()
     for _ in range(len(expected) + 2):
         data = agent._fresh_tool_data("get_menu", menu, f"open {menu['name']}", state)
         event = agent.card_event("get_menu", data, f"open {menu['name']}")
         if event is None:
             assert data["already_shown"] is True and data["dishes"] == []
             break
-        ids = [dish["dish_id"] for dish in event["dishes"]]
+        cards = event["dishes"]
+        ids = [dish["dish_id"] for dish in cards]
+        bases = [agent._dish_base(dish["name"]) for dish in cards]
+        images = [dish["image"] for dish in cards]
         assert ids and len(ids) == len(set(ids))
-        assert not set(ids) & set(seen)
-        seen.extend(ids)
+        assert len(bases) == len(set(bases)) == len(ids)
+        assert len(images) == len(set(images)) == len(ids)
+        assert not set(ids) & seen_ids
+        assert not set(bases) & seen_bases
+        returned = data["dishes"]
+        assert {agent._dish_base(dish["name"]) for dish in returned} == set(bases)
+        seen_ids.update(ids)
+        seen_bases.update(bases)
     else:
         pytest.fail("menu never reported that all of its dishes were already shown")
-    assert set(seen) == expected
+    assert seen_bases == expected
+    assert state["shown_bases"] == expected
+    assert state["shown_dishes"] == seen_ids
+
+
+def test_shown_base_dish_is_not_repeated_at_another_restaurant():
+    user = auth.create_user({"diet": "nonveg", "allergens": [],
+                             "city": "Bengaluru", "budget": 500},
+                            email="dedupe-bases@example.com")
+    raw = {"result": shop.search(user, query="dosa", limit=agent.SEARCH_FETCH_LIMIT)}
+    state = agent.new_session()
+    data = agent._fresh_tool_data("search_restaurants", raw, "I want dosa", state)
+    event = agent.card_event("search_restaurants", data, "I want dosa")
+    shown = {agent._dish_base(dish["name"]) for dish in event["dishes"]}
+    assert shown == {"masala dosa", "mysore masala dosa"}
+    # The same search again has nothing new to show.
+    again = agent._fresh_tool_data("search_restaurants", raw, "I want dosa", state)
+    assert again["already_shown"] is True and again["result"] == []
+    # Another South Indian restaurant's menu offers other bases but no dosa variant again.
+    row = db.one("SELECT r.id FROM restaurants r JOIN dishes d ON d.restaurant_id=r.id "
+                 "WHERE r.city='Bengaluru' AND r.is_open=1 AND r.cuisine='South Indian' "
+                 "AND d.name LIKE 'Masala Dosa%' LIMIT 1")
+    menu = shop.menu(user, row["id"])
+    filtered = agent._fresh_tool_data("get_menu", menu, f"open {menu['name']}", state)
+    cards = agent.card_event("get_menu", filtered, f"open {menu['name']}")["dishes"]
+    assert cards and not shown & {agent._dish_base(dish["name"]) for dish in cards}
+    assert {agent._dish_base(d["name"]) for d in filtered["dishes"]} <= {
+        "idli sambar", "medu vada", "rava upma", "lemon rice", "chettinad chicken"}
+
+
+def test_cards_never_repeat_a_base_dish_or_photo_in_one_batch():
+    user = auth.create_user({"diet": "nonveg", "allergens": [],
+                             "city": "Bengaluru", "budget": 500},
+                            email="dedupe-batch@example.com")
+    dataset = {d["id"]: d["image"] for d in json.loads(
+        (ROOT / "data" / "dishes.json").read_text(encoding="utf-8"))}
+
+    def assert_cards(cards):
+        bases = [agent._dish_base(card["name"]) for card in cards]
+        images = [card["image"] for card in cards]
+        digests = {hashlib.sha256((ROOT / "web" / path.lstrip("/")).read_bytes()).hexdigest()
+                   for path in images}
+        assert cards
+        assert len(bases) == len(set(bases)), cards
+        assert len(images) == len(set(images)) == len(cards), cards
+        assert len(digests) == len(cards), cards
+        assert all(card["image"] == dataset[card["dish_id"]] for card in cards)
+
+    found = shop.search(user, limit=agent.SEARCH_FETCH_LIMIT)
+    # The raw results repeat bases across restaurants; the card batch must not.
+    raw_bases = [agent._dish_base(dish["name"])
+                 for group in found for dish in group["dishes"]]
+    assert len(raw_bases) > len(set(raw_bases))
+    search_cards = agent.card_event("search_restaurants", {"result": found}, "surprise me")
+    assert_cards(search_cards["dishes"])
+
+    row = db.one("SELECT r.id FROM restaurants r JOIN dishes d ON d.restaurant_id=r.id "
+                 "WHERE r.city='Bengaluru' AND r.is_open=1 AND r.cuisine='North Indian' LIMIT 1")
+    menu = shop.menu(user, row["id"])
+    menu_bases = [agent._dish_base(dish["name"]) for dish in menu["dishes"]]
+    assert len(menu_bases) > len(set(menu_bases))
+    menu_cards = agent.card_event("get_menu", menu, f"open {menu['name']}")
+    assert_cards(menu_cards["dishes"])
 
 
 def test_run_turn_carries_shown_cards_across_turns(monkeypatch):
