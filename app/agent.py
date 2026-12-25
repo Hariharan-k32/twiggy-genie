@@ -15,6 +15,11 @@ from app.images import dish_image, restaurant_image
 
 MCP_URL = os.getenv("MCP_URL", f"http://127.0.0.1:{os.getenv('PORT', '8000')}/mcp")
 MAX_STEPS = 8
+# Fetch enough candidates in one tool call to fill the cards with unseen items only.
+SEARCH_FETCH_LIMIT = 50
+DISH_CARD_LIMIT = 6
+MENU_CARD_LIMIT = 8
+RESTAURANT_CARD_LIMIT = 6
 YES = re.compile(r"(yes|y|yes please|yes,? place (it|the order)|confirm|place (it|the order)|"
                  r"go ahead|haan|haan ji|ha)[.! ]*", re.IGNORECASE)
 BUDGET = re.compile(r"(?:under|below|within|less than|max(?:imum)?|budget(?: of| is)?)\s*"
@@ -42,6 +47,11 @@ PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in t
   short question about adding a dish. When the user asks to list restaurants, the app shows
   restaurant cards instead of dish cards: introduce them as restaurants in their city and ask
   which menu to open.
+- The app never shows the same dish card or restaurant card twice in one chat: tool results
+  you receive already omit cards shown earlier, and each search shows at most 6 cards (at most
+  8 for a menu). Never try to bring back or describe earlier cards. If a tool result includes
+  "already_shown": true, briefly say you have already shown those options and suggest a
+  different dish, cuisine, budget or filter instead of repeating them.
 - The user's profile is fixed. Never suggest, offer or ask about anything that conflicts with
   their diet or allergens (e.g. never mention non-veg for a veg profile). If the user asks for
   something not allowed, say it is not available for their profile and offer a safe alternative.
@@ -64,13 +74,17 @@ PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in t
 - Never claim a dish is safe unless a tool returned it. If nothing fits, say so.
 User profile: {profile}
 Current cart: {cart}
-Past orders (suggest "your usual" when it fits): {history}"""
+Past orders (suggest "your usual" when it fits): {history}
+Cards already shown in this chat (never show again; use these ids only if the user asks to
+add or open one of these): {shown}"""
 HISTORY_MESSAGES = 10
 HISTORY_CHARS = 600
 
 
 def new_session() -> dict:
-    return {"messages": [], "pending": None, "budget": None, "lock": asyncio.Lock()}
+    return {"messages": [], "pending": None, "budget": None, "lock": asyncio.Lock(),
+            "shown_dishes": set(), "shown_restaurants": set(),
+            "recent_dishes": [], "recent_restaurants": []}
 
 
 sessions: dict[int, dict] = defaultdict(new_session)
@@ -109,7 +123,7 @@ def _card_dish(dish, restaurant) -> dict | None:
 
 
 def _unwrap_result(data):
-    if isinstance(data, dict) and "result" in data and len(data) == 1:
+    if isinstance(data, dict) and "result" in data:
         return data["result"]
     return data
 
@@ -195,6 +209,155 @@ def card_event(name: str, data, user_text: str = "") -> dict | None:
     return {"type": "cards", "title": title, "subtitle": subtitle, "dishes": cards}
 
 
+def _with_meta(original, payload, **meta):
+    """Return filtered tool data in the same wrapper shape as the MCP result."""
+    if isinstance(original, dict) and "result" in original:
+        return {**original, "result": payload, **meta}
+    if isinstance(payload, dict):
+        return {**payload, **meta} if meta else payload
+    if meta:
+        return {"result": payload, **meta}
+    return payload
+
+
+def _fresh_tool_data(name: str, data, user_text: str, state: dict):
+    """Narrow search/menu results to cards not shown earlier in this chat.
+
+    The MCP tools and their outputs are unchanged; the agent filters its own view
+    before passing results to the model and to card_event, and records only the
+    cards that are actually shown.
+    """
+    payload = _unwrap_result(data)
+    shown_dishes = state.setdefault("shown_dishes", set())
+    shown_restaurants = state.setdefault("shown_restaurants", set())
+    recent_dishes = state.setdefault("recent_dishes", [])
+    recent_restaurants = state.setdefault("recent_restaurants", [])
+
+    if name == "search_restaurants":
+        groups = payload if isinstance(payload, list) else []
+        if _wants_restaurant_list(user_text):
+            fresh, chosen, found_any = [], set(), False
+            for entry in groups:
+                if not isinstance(entry, dict):
+                    continue
+                card = _card_restaurant(entry)
+                if not card:
+                    continue
+                found_any = True
+                if card["restaurant_id"] in chosen or card["restaurant_id"] in shown_restaurants:
+                    continue
+                fresh.append(entry)
+                chosen.add(card["restaurant_id"])
+                if len(fresh) == RESTAURANT_CARD_LIMIT:
+                    break
+            if fresh:
+                shown_restaurants.update(chosen)
+                for entry in fresh:
+                    card = _card_restaurant(entry)
+                    if card:
+                        recent_restaurants.append({
+                            "restaurant_id": card["restaurant_id"], "name": card["name"],
+                            "city": card["city"]})
+                del recent_restaurants[:-8]
+                return _with_meta(data, fresh)
+            if found_any:
+                return _with_meta(
+                    data, [], already_shown=True,
+                    note="Every matching restaurant returned was already shown earlier in this "
+                         "chat. Do not repeat them; briefly say you have already shown those "
+                         "restaurants and suggest opening a menu card or trying another cuisine.")
+            return _with_meta(data, [])
+
+        candidates = []
+        for entry in groups:
+            if not isinstance(entry, dict):
+                continue
+            restaurant = str(entry.get("name") or "").strip()
+            for dish in entry.get("dishes") or []:
+                if not isinstance(dish, dict):
+                    continue
+                dish_id = str(dish.get("dish_id") or "").strip()
+                if not dish_id or dish_id in shown_dishes:
+                    continue
+                card = _card_dish(dish, restaurant)
+                if card:
+                    candidates.append((card, entry, dish))
+        candidates.sort(key=lambda item: (-item[0]["rating"], item[0]["name"].lower()))
+        picked, chosen = [], set()
+        for card, entry, dish in candidates:
+            if card["dish_id"] in chosen:
+                continue
+            chosen.add(card["dish_id"])
+            picked.append((card, entry, dish))
+            if len(picked) == DISH_CARD_LIMIT:
+                break
+        if picked:
+            shown_dishes.update(chosen)
+            for card, _, _ in picked:
+                recent_dishes.append({"dish_id": card["dish_id"], "name": card["name"],
+                                      "restaurant": card["restaurant"]})
+            del recent_dishes[:-12]
+            grouped, order = {}, []
+            for _, entry, dish in picked:
+                rid = str(entry.get("restaurant_id") or entry.get("name") or "")
+                if rid not in grouped:
+                    grouped[rid] = {
+                        "restaurant_id": entry.get("restaurant_id"), "name": entry.get("name"),
+                        "cuisine": entry.get("cuisine"), "rating": entry.get("rating"),
+                        "dishes": []}
+                    order.append(rid)
+                grouped[rid]["dishes"].append(dish)
+            return _with_meta(data, [grouped[rid] for rid in order])
+        all_ids = [str(dish.get("dish_id") or "").strip()
+                   for entry in groups if isinstance(entry, dict)
+                   for dish in (entry.get("dishes") or []) if isinstance(dish, dict)]
+        if any(dish_id and dish_id not in shown_dishes for dish_id in all_ids):
+            return _with_meta(data, [])
+        if all_ids:
+            return _with_meta(
+                data, [], already_shown=True,
+                note="Every matching dish returned was already shown earlier in this chat. Do not "
+                     "repeat them; briefly say you have already shown those options and suggest a "
+                     "different dish, cuisine, budget or filter.")
+        return _with_meta(data, [])
+
+    if name == "get_menu":
+        if not isinstance(payload, dict):
+            return data
+        dishes = payload.get("dishes") if isinstance(payload.get("dishes"), list) else []
+        restaurant = str(payload.get("name") or "").strip()
+        fresh, chosen, seen_ids = [], set(), []
+        for dish in dishes:
+            if not isinstance(dish, dict):
+                continue
+            dish_id = str(dish.get("dish_id") or "").strip()
+            if not dish_id or not _card_dish(dish, restaurant):
+                continue
+            seen_ids.append(dish_id)
+            if dish_id in shown_dishes or dish_id in chosen:
+                continue
+            chosen.add(dish_id)
+            fresh.append(dish)
+            if len(fresh) == MENU_CARD_LIMIT:
+                break
+        if fresh:
+            shown_dishes.update(chosen)
+            for dish in fresh:
+                recent_dishes.append({"dish_id": str(dish.get("dish_id") or ""),
+                                      "name": str(dish.get("name") or ""),
+                                      "restaurant": restaurant})
+            del recent_dishes[:-12]
+            return _with_meta(data, {**payload, "dishes": fresh})
+        if seen_ids:
+            return _with_meta(
+                data, {**payload, "dishes": []}, already_shown=True,
+                note="All dishes on this menu were already shown earlier in this chat. Do not "
+                     "repeat them; briefly say you have already shown that menu and suggest "
+                     "adding a dish they saw or exploring another restaurant.")
+        return _with_meta(data, payload)
+    return data
+
+
 def _restaurant_name(restaurant_id) -> str:
     if not restaurant_id:
         return ""
@@ -238,16 +401,36 @@ def _history(messages: list[dict]) -> list[dict]:
     return recent
 
 
-def context(user_id: int, cart: dict) -> str:
+def _shown_summary(state: dict | None) -> str:
+    if not state:
+        return "none"
+    dishes = state.get("recent_dishes") or []
+    restaurants = state.get("recent_restaurants") or []
+    parts = []
+    if dishes:
+        parts.append("dishes: " + "; ".join(
+            f"{d['dish_id']} {d['name']} @ {d['restaurant']}" for d in dishes[-8:]))
+    if restaurants:
+        parts.append("restaurants: " + "; ".join(
+            f"{r['restaurant_id']} {r['name']}" for r in restaurants[-6:]))
+    return " | ".join(parts) if parts else "none"
+
+
+def context(user_id: int, cart: dict, state: dict | None = None) -> str:
     user = db.one("SELECT diet, allergens, city, budget FROM users WHERE id=?", user_id)
     past = db.all_rows("SELECT items FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 5", user_id)
     names = [i["name"] for row in past for i in json.loads(row["items"])]
-    return PROMPT.format(profile=dict(user), cart=cart, history=names or "none")
+    return PROMPT.format(profile=dict(user), cart=cart, history=names or "none",
+                         shown=_shown_summary(state))
 
 
 async def run_turn(token: str, user_id: int, text: str, emit) -> dict:
     """Handle one user message. Returns usage statistics for the evals."""
     state = sessions[user_id]
+    state.setdefault("shown_dishes", set())
+    state.setdefault("shown_restaurants", set())
+    state.setdefault("recent_dishes", [])
+    state.setdefault("recent_restaurants", [])
     stats = {"tool_calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
     old_pending, old_budget = state["pending"], state["budget"]
     old_message_count = len(state["messages"])
@@ -258,6 +441,9 @@ async def run_turn(token: str, user_id: int, text: str, emit) -> dict:
 
             async def tool(name: str, args: dict) -> tuple[bool, dict | str]:
                 stats["tool_calls"] += 1
+                if name == "search_restaurants" and isinstance(args, dict):
+                    # Over-fetch so previously shown cards can be skipped without running dry.
+                    args = {**args, "limit": SEARCH_FETCH_LIMIT}
                 result = await mcp.call_tool(name, args)
                 ok = not result.is_error
                 data = result.content[0].text if result.is_error else result.structured_content
@@ -293,6 +479,8 @@ async def run_turn(token: str, user_id: int, text: str, emit) -> dict:
                 await emit({"type": "tool", "name": name, "args": args, "ok": ok,
                             "detail": "" if ok else data})
                 if ok:
+                    if name in ("search_restaurants", "get_menu"):
+                        data = _fresh_tool_data(name, data, text, state)
                     card = card_event(name, data, text)
                     if card:
                         await emit(card)
@@ -337,7 +525,7 @@ async def run_turn(token: str, user_id: int, text: str, emit) -> dict:
             tools = [{"type": "function", "function": {"name": t.name, "description": t.description,
                       "parameters": t.input_schema}} for t in listed if t.name != "place_order"]
             history = _history(state["messages"])
-            messages = [{"role": "system", "content": context(user_id, before)}, *history]
+            messages = [{"role": "system", "content": context(user_id, before, state)}, *history]
             preview = None
             for _ in range(MAX_STEPS):
                 streamed.clear()

@@ -140,6 +140,121 @@ def test_run_turn_emits_restaurant_cards_for_restaurant_list(monkeypatch):
     assert tool_index < card_index
 
 
+def test_fresh_tool_data_never_repeats_shown_dishes():
+    user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
+                             "city": "Bengaluru", "budget": 500},
+                            email="dedupe-dishes@example.com")
+    state = agent.new_session()
+    raw = {"result": shop.search(user, limit=agent.SEARCH_FETCH_LIMIT)}
+    expected = {dish["dish_id"] for group in raw["result"] for dish in group["dishes"]}
+    assert len(expected) > 12
+    seen = []
+    for _ in range(len(expected) + 2):
+        data = agent._fresh_tool_data("search_restaurants", raw, "anything", state)
+        event = agent.card_event("search_restaurants", data, "anything")
+        if event is None:
+            assert data["already_shown"] is True and data["result"] == []
+            break
+        ids = [dish["dish_id"] for dish in event["dishes"]]
+        assert ids and len(ids) == len(set(ids))
+        assert not set(ids) & set(seen)
+        seen.extend(ids)
+    else:
+        pytest.fail("search never reported that all matching dishes were already shown")
+    assert set(seen) == expected
+    assert state["shown_dishes"] == expected
+
+
+def test_fresh_tool_data_never_repeats_shown_restaurants():
+    user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
+                             "city": "Mumbai", "budget": 500},
+                            email="dedupe-restaurants@example.com")
+    state = agent.new_session()
+    text = "show me restaurants in Mumbai"
+    raw = {"result": shop.search(user, limit=agent.SEARCH_FETCH_LIMIT)}
+    expected = {group["restaurant_id"] for group in raw["result"]}
+    assert len(expected) > 12
+    seen = []
+    for _ in range(len(expected) + 2):
+        data = agent._fresh_tool_data("search_restaurants", raw, text, state)
+        event = agent.card_event("search_restaurants", data, text)
+        if event is None:
+            assert data["already_shown"] is True and data["result"] == []
+            break
+        ids = [restaurant["restaurant_id"] for restaurant in event["restaurants"]]
+        assert ids and len(ids) == len(set(ids))
+        assert not set(ids) & set(seen)
+        seen.extend(ids)
+    else:
+        pytest.fail("restaurant list never reported that all matches were already shown")
+    assert set(seen) == expected
+    assert state["shown_restaurants"] == expected
+
+
+def test_fresh_tool_data_never_repeats_shown_menu_dishes():
+    user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
+                             "city": "Delhi", "budget": 500},
+                            email="dedupe-menu@example.com")
+    state = agent.new_session()
+    raw = {"result": shop.search(user, limit=agent.SEARCH_FETCH_LIMIT)}
+    menu = next(menu for group in raw["result"]
+                if len((menu := shop.menu(user, group["restaurant_id"]))["dishes"])
+                > agent.MENU_CARD_LIMIT)
+    expected = {dish["dish_id"] for dish in menu["dishes"]}
+    seen = []
+    for _ in range(len(expected) + 2):
+        data = agent._fresh_tool_data("get_menu", menu, f"open {menu['name']}", state)
+        event = agent.card_event("get_menu", data, f"open {menu['name']}")
+        if event is None:
+            assert data["already_shown"] is True and data["dishes"] == []
+            break
+        ids = [dish["dish_id"] for dish in event["dishes"]]
+        assert ids and len(ids) == len(set(ids))
+        assert not set(ids) & set(seen)
+        seen.extend(ids)
+    else:
+        pytest.fail("menu never reported that all of its dishes were already shown")
+    assert set(seen) == expected
+
+
+def test_run_turn_carries_shown_cards_across_turns(monkeypatch):
+    user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
+                             "city": "Pune", "budget": 500},
+                            email="dedupe-turns@example.com")
+    token = auth.issue_token(user)
+    agent.sessions.pop(user, None)
+    mcp = LocalMCP(user)
+    monkeypatch.setattr(agent, "mcp_session", lambda _token: _session(mcp))
+    install_fake_model(monkeypatch, [
+        tool_turn("search_restaurants", {"limit": 6}),
+        text_turn("Here are some safe picks."),
+        tool_turn("search_restaurants", {"limit": 6}),
+        text_turn("Here are more safe picks."),
+    ])
+    events = []
+
+    async def emit(event):
+        events.append(event)
+
+    import asyncio
+    asyncio.run(agent.run_turn(token, user, "anything", emit))
+    first_cards = [event for event in events if event["type"] == "cards"]
+    assert len(first_cards) == 1
+    first = [dish["dish_id"] for dish in first_cards[0]["dishes"]]
+    assert len(first) == agent.DISH_CARD_LIMIT
+    asyncio.run(agent.run_turn(token, user, "anything else", emit))
+    cards = [event for event in events if event["type"] == "cards"]
+    assert len(cards) == 2
+    second = [dish["dish_id"] for dish in cards[1]["dishes"]]
+    assert len(second) == agent.DISH_CARD_LIMIT
+    assert not set(first) & set(second)
+    # The formatted prompt lists recent shown cards so the model can avoid repeating them.
+    state = agent.sessions[user]
+    prompt = agent.context(user, shop.view_cart(user), state)
+    assert "Cards already shown in this chat" in prompt
+    assert f"{first[-1]} " in prompt and f"{second[0]} " in prompt
+
+
 def test_replace_cart_switches_restaurant_only_when_safe():
     user = auth.create_user({"diet": "nonveg", "allergens": [],
                              "city": "Bengaluru", "budget": 500})

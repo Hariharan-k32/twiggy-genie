@@ -57,10 +57,11 @@
   group summary attributes each member's dish quantity and subtotal (sum equals `total`), so the
   bill split is derived from stored lines with no payment step.
 - **Food cards and dataset images (feature 7):** every record in `data/restaurants.json`
-  (120) and `data/dishes.json` (3036: the 3000 original dishes plus 36 veg/chicken burger
-  options, three restaurants in each city) carries an `image` path pointing at a local photo in
+  (240: 40 in each of the 6 cities) and `data/dishes.json` (6072: 1012 per city, doubling the
+  3036-dish catalogue across the 120 added restaurants, including 72 veg/chicken burger
+  options across every city) carries an `image` path pointing at a local photo in
   `web/images/`; the database schema and seed keep `image` columns (with an additive migration
-  for existing SQLite/Postgres tables). Dishes with multiple credited photos (Vada Pav at 15
+  for existing SQLite/Postgres tables). Dishes with multiple credited photos (Vada Pav at 30
   restaurants, plus the burgers) rotate those photos per restaurant in the dataset so the same
   dish does not repeat one identical image everywhere. `app/images.py` validates explicit
   dataset paths and keeps a dish-name/cuisine fallback plus `placeholder.svg`, with all photos
@@ -132,7 +133,12 @@
   safety checks before touching the old cart. The prompt tells Genie to keep replies to two
   short sentences, not to repeat card dishes/restaurants, and never to write Markdown tables;
   `renderRich` in `web/app.js` still parses any Markdown table into a small scrollable DOM table
-  instead of showing raw pipes. No MCP tool schema or output changes.
+  instead of showing raw pipes. Shown dish and restaurant card ids are tracked per chat session
+  in `app/agent.py`: each `search_restaurants` call over-fetches up to 50 candidates, `get_menu`
+  results are filtered to unseen dishes (at most 6 cards per search and 8 per menu), and only
+  cards actually emitted are marked shown. When every matching item was already shown, the
+  filtered tool result returns `already_shown: true` with a note so the model suggests another
+  dish, cuisine, budget or filter instead of repeating cards. No MCP tool schema or output changes.
 - **Premium local-only design:** the login hero and app shell use a warm editorial design system
   (serif display headings, glass surfaces, local gradients and shadows) with light/dark themes,
   responsive layouts and a six-city showcase, all from `web/style.css` with no external assets,

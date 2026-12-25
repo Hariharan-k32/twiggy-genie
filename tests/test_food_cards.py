@@ -24,7 +24,15 @@ db.init()
 def test_every_dataset_restaurant_and_dish_has_an_existing_local_image():
     restaurants = json.loads((ROOT / "data" / "restaurants.json").read_text(encoding="utf-8"))
     dishes = json.loads((ROOT / "data" / "dishes.json").read_text(encoding="utf-8"))
-    assert len(restaurants) == 120 and len(dishes) == 3036
+    assert len(restaurants) == 240 and len(dishes) == 6072
+    cities = ("Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Pune", "Chennai")
+    assert {city: sum(1 for r in restaurants if r["city"] == city) for city in cities} == {
+        city: 40 for city in cities}
+    by_restaurant = {r["id"]: r for r in restaurants}
+    assert {city: sum(1 for d in dishes if by_restaurant[d["restaurant_id"]]["city"] == city)
+            for city in cities} == {city: 1012 for city in cities}
+    assert len({r["id"] for r in restaurants}) == 240
+    assert len({d["id"] for d in dishes}) == 6072
     for restaurant in restaurants:
         path = restaurant["image"]
         assert path.startswith("/images/") and path != PLACEHOLDER
@@ -57,7 +65,7 @@ def test_same_dish_shows_varied_credited_photos_across_restaurants():
         assert photos <= IMAGE_FILES
 
     burgers = [d for d in dishes if d["name"] in ("Veg Burger", "Chicken Burger")]
-    assert len(burgers) == 36
+    assert len(burgers) == 72
     assert {d["veg_type"] for d in burgers} == {"veg", "nonveg"}
     assert all(d["name"] == ("Veg Burger" if d["veg_type"] == "veg" else "Chicken Burger")
                for d in burgers)
@@ -68,16 +76,17 @@ def test_same_dish_shows_varied_credited_photos_across_restaurants():
         veg_user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
                                      "city": city, "budget": 500},
                                     email=f"burger-veg-{city}@example.com")
-        veg_names = {dish["name"] for group in shop.search(veg_user, query="burgers", limit=20)
+        veg_names = {dish["name"] for group in shop.search(veg_user, query="burgers", limit=50)
                      for dish in group["dishes"]}
         assert veg_names == {"Veg Burger"}, city
         nonveg_user = auth.create_user({"diet": "nonveg", "allergens": [],
                                         "city": city, "budget": 500},
                                        email=f"burger-nonveg-{city}@example.com")
         nonveg_names = {dish["name"] for group in shop.search(nonveg_user, query="chicken burgers",
-                                                              limit=20)
+                                                              limit=50)
                         for dish in group["dishes"]}
         assert nonveg_names == {"Chicken Burger"}, city
+        assert len(shop.search(nonveg_user, query="chicken burgers", limit=50)) == 6, city
 
 
 def test_every_dish_resolves_to_an_existing_local_image_or_placeholder():
@@ -210,6 +219,9 @@ def test_chat_bubble_renders_tables_and_prompt_forbids_them():
     assert "Write a fresh, specific intro each turn" in agent.PROMPT
     assert "Never reuse a stock opener" in agent.PROMPT
     assert "restaurant cards instead of dish cards" in agent.PROMPT
+    # Already-shown cards are filtered before they reach the model or browser.
+    assert "never shows the same dish card or restaurant card twice" in agent.PROMPT
+    assert '\"already_shown\": true' in agent.PROMPT
     # Restaurant-list SSE events render their own safe restaurant cards.
     assert "function renderRestaurantsMessage(" in script
     assert "function restaurantCard(" in script

@@ -118,7 +118,7 @@ def search(user_id: int, query: str = "", cuisine: str = "", veg_only: bool = Fa
         if len(entry["dishes"]) < 3:
             entry["dishes"].append(item)
     ranked = sorted(found.values(), key=lambda e: -e["rating"])
-    return ranked[: max(1, min(limit, 20))]
+    return ranked[: max(1, min(limit, 50))]
 
 
 def meal_suggestions(user_id: int, hour: int | None = None) -> dict:
