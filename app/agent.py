@@ -60,6 +60,10 @@ PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in t
   in this chat (possibly under another spelling or variant): it is NOT missing or off the menu.
   Briefly say you already showed it above and the user can add it from that card, then offer a
   different dish, cuisine, budget or filter; never reply that it isn't on the menu.
+- If a search returns no dishes and there is no "already_shown" or other note, the dish is not
+  available in the user's city for their profile and filters (not on the menu, or excluded by
+  their diet/allergens). Say plainly it isn't available here and offer a similar safe dish;
+  mention raising the budget only when a max_price limit was actually set.
 - The user's profile is fixed. Never suggest, offer or ask about anything that conflicts with
   their diet or allergens (e.g. never mention non-veg for a veg profile). If the user asks for
   something not allowed, say it is not available for their profile and offer a safe alternative.
@@ -375,6 +379,13 @@ def _fresh_tool_data(name: str, data, user_text: str, state: dict):
                      "another restaurant). Do not say it is not on the menu or unavailable. "
                      "Briefly say you already showed it above and the user can add it from that "
                      "card; optionally suggest a different dish, cuisine, budget or filter.")
+        if not groups:
+            return _with_meta(
+                data, [],
+                note="No dishes matched this search in the user's city for their profile and "
+                     "filters. Say plainly it is not available here and offer a similar safe "
+                     "dish. Mention the budget only if you passed max_price; otherwise do not "
+                     "blame the budget.")
         return _with_meta(data, [])
 
     if name == "get_menu":

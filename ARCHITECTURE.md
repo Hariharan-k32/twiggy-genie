@@ -182,11 +182,19 @@ helpers. `data/restaurants.json` and `data/dishes.json` are the source catalogue
   (at most 6 cards per search and 8 per menu); only cards actually emitted are marked shown.
   `shop.search` ranks dish-name matches above restaurant-name-only fallback matches and returns
   at most three dishes per restaurant from distinct base dishes, so the asked-for dish surfaces.
+  It first folds common spelling variants (`biriyani` → `biryani`, `muttin` → `mutton`,
+  `panner` → `paneer`, `chilly` → `chilli`, `parota` → `paratha`) and then allows a small
+  per-word edit distance (one edit, or two on words of eight or more letters), so typing slips
+  still find the real dish while a genuinely different dish name (for example `chettinad
+  biriyani`) returns no match. Diet, allergen and city filters run before matching, so fuzzy
+  search can never surface a blocked dish.
   When every matching item was already shown, the filtered tool result returns
   `already_shown: true` with a note so the model suggests another dish, cuisine, budget or
   filter instead of repeating cards. When only part of a restaurant's menu was shown before,
   the filtered `get_menu` result includes `omitted_already_shown` and a note that those dishes
-  are still on the menu (so the model never calls them missing). Restaurant-list requests
+  are still on the menu (so the model never calls them missing). An empty search gets a note
+  explaining that nothing matched for the profile and filters, and that budget should only be
+  blamed when `max_price` was actually passed. Restaurant-list requests
   (including misspellings like "how many restuarants in chennai") return a fresh batch of
   restaurant cards plus `matched_restaurant_count` for the total number of matching open
   restaurants. No MCP tool schema or output changes.

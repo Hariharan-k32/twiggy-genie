@@ -178,6 +178,22 @@ def test_already_shown_note_says_dish_exists_not_missing():
         assert agent.card_event("search_restaurants", filtered, text) is None
 
 
+def test_no_match_search_explains_without_blaming_budget():
+    user = auth.create_user({"diet": "nonveg", "allergens": ["shellfish"],
+                             "city": "Chennai", "budget": 500},
+                            email="no-match@example.com")
+    state = agent.new_session()
+    for text in ("chettinad biriyani", "pizza"):
+        raw = {"result": shop.search(user, query=text, max_price=500,
+                                     limit=agent.SEARCH_FETCH_LIMIT)}
+        data = agent._fresh_tool_data("search_restaurants", raw, text, state)
+        assert data["result"] == []
+        assert not data.get("already_shown")
+        assert "No dishes matched" in data["note"]
+        assert "only if you passed max_price" in data["note"]
+        assert agent.card_event("search_restaurants", data, text) is None
+
+
 def test_filtered_menu_says_shown_dishes_are_still_on_the_menu():
     user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
                              "city": "Bengaluru", "budget": 500},

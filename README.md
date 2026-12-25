@@ -75,6 +75,7 @@ You can also sign up any new email + 8-character password in the app. For automa
 | G2 Preference memory | Done | `POST /api/reorder` ("My usual") rebuilds the latest order with fresh safety checks; the agent prompt receives recent past-order dish names. |
 | G3 Live order tracking | Done | `track_order` MCP tool and `GET /api/orders/{id}/events` SSE stream drive live status updates in the order panel. |
 | Bonus | Done | Group orders with shared link + bill split (confirm gate in code), time-of-day suggestions, quick filters, favourites, order ratings, spending insights, profile editing. Hinglish/English replies are supported in the prompt; voice ordering is not implemented. |
+| Older transcripts | Fixed | Quick filters show each base dish once, meal words work in search, \"how many restaurants\" returns the city count, already-shown cards are described as shown earlier (never \"not on the menu\"), and dish search tolerates spelling slips such as `biriyani`, `muttin`, `panner`, `chilly` and `parota`. Tests: `test_features.py`, `test_genie_cards.py`. |
 
 ## Web app features
 All endpoints below require the normal user bearer token (except `/healthz`), live in
@@ -124,7 +125,7 @@ from a restaurant conflict. `tests/test_evals.py` covers the remote eval checks.
 ## AI usage log
 - An AI coding assistant (OpenCode with a DeepSeek model) was used for pair programming: code
   edits, test writing, image-credit lookups for Wikimedia Commons photos, data-catalogue
-  regeneration and documentation updates. Every change was checked with `pytest` (88 tests),
+  regeneration and documentation updates. Every change was checked with `pytest` (the full suite),
   `node --check web/app.js`, live HTTP/MCP checks against the Render deployment, and manual review
   of diffs; no AI-generated code was committed without a passing test run or live verification.
 - The shipped Genie chat agent itself uses an external LLM through an OpenAI-compatible API
