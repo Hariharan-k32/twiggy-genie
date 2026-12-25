@@ -6,7 +6,7 @@ os.environ.setdefault("DB_PATH", ":memory:")
 import pytest
 
 from app import auth, db, shop
-from app.rules import ShopError
+from app.rules import MEAL_KEYWORDS, ShopError
 
 db.init()
 
@@ -141,6 +141,35 @@ def test_quick_filters_combine_and_reject_bad_input():
         shop.quick_filter(u, ["cheap"])
     with pytest.raises(ShopError, match="at least one"):
         shop.quick_filter(u, [])
+
+
+def test_quick_filters_show_each_base_dish_once():
+    for profile in ({"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru"},
+                    {"diet": "nonveg", "allergens": [], "city": "Chennai"}):
+        u = user(**profile)
+        for keys in (["budget"], ["rated"], ["spicy"], ["budget", "spicy"]):
+            result = shop.quick_filter(u, keys)
+            bases = [shop._dish_base(item["name"]) for item in result["dishes"]]
+            images = [item["image"] for item in result["dishes"]]
+            assert bases and len(bases) == len(set(bases)), keys
+            assert len(images) == len(set(images)) == len(bases), keys
+
+
+def test_meal_word_search_returns_dishes_for_that_meal():
+    u = user(diet="nonveg", allergens=[], city="Chennai")
+    for meal in ("breakfast", "lunch", "snacks", "dinner"):
+        for query in (meal, f"{meal} dish"):
+            groups = shop.search(u, query=query, limit=50)
+            dishes = [dish for group in groups for dish in group["dishes"]]
+            assert dishes, query
+            for dish in dishes:
+                row = db.one("SELECT d.name, r.cuisine FROM dishes d JOIN restaurants r "
+                             "ON r.id=d.restaurant_id WHERE d.id=?", dish["dish_id"])
+                haystack = f"{row['name']} {row['cuisine']}".lower()
+                assert any(word in haystack for word in MEAL_KEYWORDS[meal]), (query, row)
+    breakfast = shop.search(u, query="breakfast", max_price=1000, limit=50)
+    assert breakfast and all(dish["price"] <= 1000 for group in breakfast
+                             for dish in group["dishes"])
 
 
 # ---------- feature 3: meal-time suggestions ----------

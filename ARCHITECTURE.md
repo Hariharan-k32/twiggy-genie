@@ -18,6 +18,36 @@
 | app/images.py | dataset dish/cuisine image paths to local representative photos (placeholder fallback) |
 | evals/run.py | 40-intent eval runner in local (in-process) mode and remote (public web API) mode |
 
+## Data model
+SQLite locally, Postgres in production; `app/db.py` holds the schema and parameterised query
+helpers. `data/restaurants.json` and `data/dishes.json` are the source catalogue, upserted on boot.
+
+- `restaurants(id PK, name, city, cuisine, lat, lng, rating, open_hours, is_open, image)` — 240 rows
+  (40 per city); `image` is the local cover path.
+- `dishes(id PK, restaurant_id → restaurants.id, name, veg_type, jain_friendly, spice_level,
+  allergens JSON, price, prep_minutes, rating, image)` — 6072 rows (1012 per city); `image` is the
+  local dish photo. Catalogue rows are upserted by id on boot for both SQLite and Postgres.
+- `users(id PK, email UNIQUE, password, diet, allergens JSON, city, budget, address, lat, lng)` —
+  `password` is a salted scrypt hash; `city`/`lat`/`lng` change only through signup, profile reset
+  fallback or the location endpoint.
+- `tokens(token_hash PK, user_id, expires_at)` — SHA-256 hashes of random bearer tokens.
+- `cart(user_id, dish_id, quantity, PK(user_id, dish_id))` — one restaurant per user's cart enforced
+  by `app/shop.py`; `confirmations(id PK, user_id, cart_hash, total, expires_at, used)` stores
+  single-use preview confirmations bound to the cart + address hash.
+- `orders(id PK, user_id, restaurant_id, items JSON, total, created_at, cancelled)` — lifecycle
+  status is derived from age by the simulator; `order_ratings(order_id PK, user_id, stars, note,
+  created_at)` stores one owner-only rating for a delivered order.
+- `favorites(user_id, dish_id, created_at, PK(user_id, dish_id))` — saved dishes, re-checked
+  against the current profile on read.
+- `group_orders(id PK, owner_id, restaurant_id, city, expires_at, status, order_id, created_at)`,
+  `group_members(group_id, user_id, joined_at)`, `group_items(group_id, user_id, dish_id,
+  quantity)` — shared group order links and per-member lines; bill shares are computed on read.
+- `password_reset(id PK, user_id, email, code_hash, created_at, expires_at, resend_at, attempts,
+  used)` and `password_reset_guard(user_id PK, failures, locked_until)` — keyed HMAC reset codes
+  and lockouts.
+- No table stores restaurant descriptions (prompt-injection text); they are dropped at seed time.
+  There is no payment or admin table.
+
 ## Decisions
 - **Confirmation id in code:** a prompt can be talked around. The id is random, per user,
   single use, expires in 5 minutes and is tied to a hash of the cart and address.
@@ -41,11 +71,15 @@
   cart is left unchanged and an error is returned.
 - **Meal suggestions (feature 3):** `meal_for_hour` is a pure function over the IST hour
   (breakfast 5–11, lunch 11–16, snacks 16–19, dinner otherwise). Suggestions use the safe
-  search path and stable keyword sets in `rules.MEAL_KEYWORDS`; no LLM call is needed so the
-  chips work even when the model is rate-limited.
+  search path, one per base dish, and stable keyword sets in `rules.MEAL_KEYWORDS`; no LLM call
+  is needed so the chips work even when the model is rate-limited. A pure meal-word query
+  (`breakfast`, `lunch`, `dinner`, `snacks`, optionally with "dish") passed to
+  `search_restaurants` / `shop.search` matches those meal keywords, so "Surprise me with a
+  breakfast dish under ₹1000" returns real breakfast dishes instead of nothing.
 - **Quick filters (feature 4):** `quick_filter` reuses `shop.search` and then applies strict
   boundaries (`price < 200`, `eta < 30`, dish and restaurant rating ≥ 4, spice ≥ 4) as AND
-  conditions. Results are filtered through the same allergen/diet/open rules.
+  conditions, and shows each base dish at most once (at most 8 cards) so the same burger from
+  five restaurants is not repeated. Results are filtered through the same allergen/diet/open rules.
 - **Group orders (feature 5):** three new tables (`group_orders`, `group_members`,
   `group_items`). Links are unguessable `grp_...` ids with a 30-minute server-side expiry
   checked on every read and mutation. `_group_issues` runs every dish through `_blocked` for
@@ -150,7 +184,12 @@
   at most three dishes per restaurant from distinct base dishes, so the asked-for dish surfaces.
   When every matching item was already shown, the filtered tool result returns
   `already_shown: true` with a note so the model suggests another dish, cuisine, budget or
-  filter instead of repeating cards. No MCP tool schema or output changes.
+  filter instead of repeating cards. When only part of a restaurant's menu was shown before,
+  the filtered `get_menu` result includes `omitted_already_shown` and a note that those dishes
+  are still on the menu (so the model never calls them missing). Restaurant-list requests
+  (including misspellings like "how many restuarants in chennai") return a fresh batch of
+  restaurant cards plus `matched_restaurant_count` for the total number of matching open
+  restaurants. No MCP tool schema or output changes.
 - **Premium local-only design:** the login hero and app shell use a warm editorial design system
   (serif display headings, glass surfaces, local gradients and shadows) with light/dark themes,
   responsive layouts and a six-city showcase, all from `web/style.css` with no external assets,
@@ -170,6 +209,34 @@
   is judged from the server-side cart total. README records the real run results.
 - **CSP-safe UI:** every dynamic string is inserted with `textContent`/created nodes; assets
   are local, no inline scripts or styles.
+
+## Trade-offs
+- **Code-owned confirmation gate over model autonomy:** the model cannot call `place_order`;
+  only the preview + explicit "yes" path in `app/agent.py` can. This lowers one-shot ordering
+  success in evals (the model sometimes stops or over-asks) but guarantees a preview and second
+  confirmation above ₹2,000, and keeps safety independent of model behaviour.
+- **Linear rule-filtered catalogue scan over a search index:** with 6072 dishes a per-city query
+  is fast and always applies current diet/allergen/open-hour rules, at the cost of not scaling
+  to huge catalogues without an index.
+- **Strict local assets over a CDN:** all photos and CSS/JS are local with a strict CSP and no
+  external requests, which is privacy-friendly and reliable on free hosting, but makes the repo
+  about 10 MB and photos are representative Wikimedia images rather than exact restaurant shots.
+- **Base-dish card dedupe over showing every variant:** cards never repeat a base dish or photo
+  (same dish at another restaurant or another variant name), which keeps chats varied but means
+  a long menu takes several turns/restaurants to show every base; the model receives explicit
+  `already_shown` and omission notes so it offers unseen options.
+- **Single process with in-memory sessions and rate limits:** simple and works on one free Render
+  instance; chat sessions reset on redeploy/restart and the app is not horizontally scalable as
+  written. Group bill state uses 12-second polling while chat and order tracking use SSE.
+- **Free Groq model with fallback chain over a paid model:** zero inference cost and resilience
+  to per-model 429s, at the cost of rate limits and modest tool-calling accuracy as reported in
+  the honest README eval results.
+- **Password-only accounts with optional email provider:** no OTP/PIN setup friction; the reset
+  fallback relies on the saved city + address when no email provider is configured, which is
+  weaker than email verification but avoids secrets/cost on the free tier.
+- **One shared SQL schema across SQLite and Postgres:** local setup needs no database server,
+  but dialect differences are handled manually (additive column migrations, explicit
+  SELECT-then-INSERT/UPDATE instead of `ON CONFLICT`).
 
 ## Limits
 - Chat history lives in memory and SQLite is a local file: both reset on a redeploy.

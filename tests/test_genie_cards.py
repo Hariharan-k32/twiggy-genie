@@ -141,6 +141,39 @@ def test_run_turn_emits_restaurant_cards_for_restaurant_list(monkeypatch):
     assert tool_index < card_index
 
 
+def test_how_many_restaurants_request_returns_restaurant_cards_and_count():
+    user = auth.create_user({"diet": "nonveg", "allergens": [],
+                             "city": "Chennai", "budget": 500},
+                            email="how-many-restaurants@example.com")
+    raw = {"result": shop.search(user, limit=agent.SEARCH_FETCH_LIMIT)}
+    state = agent.new_session()
+    for text in ("how many restaurants in Chennai", "how many restuarants in chennai"):
+        assert agent._wants_restaurant_list(text), text
+        data = agent._fresh_tool_data("search_restaurants", raw, text, state)
+        event = agent.card_event("search_restaurants", data, text)
+        assert event["type"] == "restaurants", text
+        assert data["matched_restaurant_count"] == len(raw["result"]) > 6
+        assert len(event["restaurants"]) == 6
+        assert "matched_restaurant_count" in data["note"]
+
+
+def test_filtered_menu_says_shown_dishes_are_still_on_the_menu():
+    user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
+                             "city": "Bengaluru", "budget": 500},
+                            email="menu-note@example.com")
+    raw = {"result": shop.search(user, limit=agent.SEARCH_FETCH_LIMIT)}
+    first = raw["result"][0]
+    menu = shop.menu(user, first["restaurant_id"])
+    state = agent.new_session()
+    shown = first["dishes"][0]
+    state["shown_dishes"].add(shown["dish_id"])
+    state["shown_bases"].add(agent._dish_base(shown["name"]))
+    data = agent._fresh_tool_data("get_menu", menu, f"open {menu['name']}", state)
+    assert data["omitted_already_shown"] >= 1
+    assert "still on the menu" in data["note"]
+    assert all(dish["dish_id"] != shown["dish_id"] for dish in data["dishes"])
+
+
 def test_fresh_tool_data_never_repeats_shown_dishes():
     user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
                              "city": "Bengaluru", "budget": 500},

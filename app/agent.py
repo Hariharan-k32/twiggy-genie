@@ -26,12 +26,16 @@ BUDGET = re.compile(r"(?:under|below|within|less than|max(?:imum)?|budget(?: of|
                     r"(?:₹|rs\.?|inr)?\s*(\d+)\b(?!\s*(?:min|hour|km))", re.IGNORECASE)
 # Matches requests to see restaurants themselves ("show me restaurants in Bengaluru",
 # "best places to eat", "list restaurants"), not dish requests that merely mention one.
+# Also accepts common misspellings ("restuarants", "resturants") and "how many restaurants".
+_REST = r"rest[a-z]{0,5}[au]nts?"
+_REST_PLURAL = r"rest[a-z]{0,5}[au]nts"
 RESTAURANT_LIST = re.compile(
     r"\b(?:list|show|see|browse|find|suggest|recommend|give|name)\b"
-    r"(?:\s+(?!(?:dishes?|menus?|items?|meals?)\b)[\w'-]+){0,4}\s+restaurants?\b|"
-    r"\brestaurants?\s+(?:in|near|around|at)\b|"
-    r"\brestaurants?\s+(?:options?|list|nearby|here)\b|"
-    r"\b(?:all|top|best|which|what|any)\s+restaurants\b|"
+    r"(?:\s+(?!(?:dishes?|menus?|items?|meals?)\b)[\w'-]+){0,4}\s+" + _REST + r"\b|"
+    r"\b" + _REST + r"\s+(?:in|near|around|at)\b|"
+    r"\b" + _REST + r"\s+(?:options?|list|nearby|here)\b|"
+    r"\b(?:all|top|best|which|what|any)\s+" + _REST_PLURAL + r"\b|"
+    r"\bhow\s+many\s+" + _REST + r"\b|"
     r"\b(?:places?|spots?)\s+to\s+eat\b",
     re.IGNORECASE,
 )
@@ -62,6 +66,12 @@ PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in t
   dish as query, cuisine, veg_only, max_price). Do not ask permission or a clarifying question
   first. Use get_menu only for the one restaurant the user names or picks; never call it for
   every search result. Always show the dishes that match what the user actually asked for.
+- When the user asks for a meal like "breakfast", "lunch", "dinner" or "snacks" (for example
+  "Surprise me with a breakfast dish under ₹1000"), call search_restaurants with that meal word
+  as query and the price as max_price; meal words match the meal's dishes. Never say no meal
+  options exist before making that search.
+- When the user asks how many restaurants match, call search_restaurants (it accepts "how many
+  restaurants" requests) and report the result's matched_restaurant_count; do not guess a count.
 - Users may ask for foods that are not on the menu (for example pizza or momos). If a
   search returns no matching dishes, say plainly it is not on the menu here and call
   search_restaurants again for a related dish or safe alternative they can order instead of
@@ -265,6 +275,7 @@ def _fresh_tool_data(name: str, data, user_text: str, state: dict):
     if name == "search_restaurants":
         groups = payload if isinstance(payload, list) else []
         if _wants_restaurant_list(user_text):
+            total = len(groups)
             fresh, chosen, found_any = [], set(), False
             for entry in groups:
                 if not isinstance(entry, dict):
@@ -288,14 +299,18 @@ def _fresh_tool_data(name: str, data, user_text: str, state: dict):
                             "restaurant_id": card["restaurant_id"], "name": card["name"],
                             "city": card["city"]})
                 del recent_restaurants[:-8]
-                return _with_meta(data, fresh)
+                return _with_meta(
+                    data, fresh, matched_restaurant_count=total,
+                    note=f"{total} restaurants matched in this city. The app shows "
+                         f"{len(fresh)} fresh restaurant cards this turn; answer any count "
+                         "question with matched_restaurant_count and ask which menu to open.")
             if found_any:
                 return _with_meta(
-                    data, [], already_shown=True,
+                    data, [], already_shown=True, matched_restaurant_count=total,
                     note="Every matching restaurant returned was already shown earlier in this "
                          "chat. Do not repeat them; briefly say you have already shown those "
                          "restaurants and suggest opening a menu card or trying another cuisine.")
-            return _with_meta(data, [])
+            return _with_meta(data, [], matched_restaurant_count=total)
 
         candidates, any_known = [], False
         for entry in groups:
@@ -361,7 +376,7 @@ def _fresh_tool_data(name: str, data, user_text: str, state: dict):
             return data
         dishes = payload.get("dishes") if isinstance(payload.get("dishes"), list) else []
         restaurant = str(payload.get("name") or "").strip()
-        candidates, any_known = [], False
+        candidates, any_known, omitted = [], False, 0
         for dish in dishes:
             if not isinstance(dish, dict):
                 continue
@@ -370,6 +385,7 @@ def _fresh_tool_data(name: str, data, user_text: str, state: dict):
                 continue
             if card["dish_id"] in shown_dishes or _dish_base(card["name"]) in shown_bases:
                 any_known = True
+                omitted += 1
                 continue
             candidates.append((card, dish))
         candidates.sort(key=lambda item: (-item[0]["rating"], item[0]["name"].lower(),
@@ -394,6 +410,14 @@ def _fresh_tool_data(name: str, data, user_text: str, state: dict):
                 recent_dishes.append({"dish_id": card["dish_id"], "name": card["name"],
                                       "restaurant": restaurant})
             del recent_dishes[:-12]
+            if omitted:
+                return _with_meta(
+                    data, {**payload, "dishes": fresh}, omitted_already_shown=omitted,
+                    note=f"{omitted} other dishes on this menu were already shown earlier in "
+                         "this chat and are omitted from this result. They are still on the "
+                         "menu: never say they are not listed or missing. The app will not "
+                         "show those cards again; offer the fresh dishes shown here or the "
+                         "previously shown ones.")
             return _with_meta(data, {**payload, "dishes": fresh})
         if any_known:
             return _with_meta(

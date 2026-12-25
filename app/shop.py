@@ -109,6 +109,25 @@ def _dish_base(name: str) -> str:
     return str(name or "").split(" (", 1)[0].strip().lower()
 
 
+MEAL_WORDS = {"breakfast", "lunch", "dinner", "snacks", "snack"}
+MEAL_FILLER = {"a", "an", "any", "dish", "dishes", "food", "foods", "for", "item", "items",
+               "meal", "meals", "option", "options", "something", "some"}
+
+
+def _search_meal(query: str) -> str | None:
+    """Map a pure meal-word query ("breakfast", "breakfast dish") to a meal window."""
+    words = query.split()
+    meals = [w for w in words if w in MEAL_WORDS]
+    if not meals or any(w not in MEAL_WORDS and w not in MEAL_FILLER for w in words):
+        return None
+    return "snacks" if "snack" in meals else meals[0]
+
+
+def _matches_meal(dish, meal: str) -> bool:
+    haystack = f"{dish['name']} {dish['cuisine']}".lower()
+    return any(word in haystack for word in MEAL_KEYWORDS[meal])
+
+
 def search(user_id: int, query: str = "", cuisine: str = "", veg_only: bool = False,
            max_price: int | None = None, min_rating: float = 0, max_eta: int | None = None,
            min_spice: int = 1, limit: int = 10) -> list[dict]:
@@ -116,6 +135,7 @@ def search(user_id: int, query: str = "", cuisine: str = "", veg_only: bool = Fa
     found: dict[str, dict] = {}
     query = " ".join(str(query or "").strip().lower().split())
     needle = _search_needle(query)
+    meal = _search_meal(query)
     dish_hits, name_hits = [], []
     for dish in db.all_rows(DISH_SQL + " WHERE r.city=? ORDER BY d.rating DESC", user["city"]):
         if _blocked(user, dish):
@@ -129,7 +149,11 @@ def search(user_id: int, query: str = "", cuisine: str = "", veg_only: bool = Fa
         item = _view(user, dish)
         if max_eta is not None and item["eta_minutes"] > max_eta:
             continue
-        if not query or _search_match(query, needle, dish["name"].lower()):
+        if meal is not None:
+            # Meal words like "breakfast" are not dish names: match the meal's dish keywords.
+            if _matches_meal(dish, meal):
+                dish_hits.append((dish, item))
+        elif not query or _search_match(query, needle, dish["name"].lower()):
             dish_hits.append((dish, item))
         elif _search_match(query, needle, dish["restaurant"].lower()):
             # Restaurant-name matches are only a fallback: a search for "dosa" should not
@@ -163,7 +187,7 @@ def meal_suggestions(user_id: int, hour: int | None = None) -> dict:
         haystack = f"{dish['name']} {dish['cuisine']}".lower()
         if not any(word in haystack for word in keywords):
             continue
-        base = dish["name"].split(" (")[0].lower()
+        base = _dish_base(dish["name"])
         if base in seen:
             continue
         seen.add(base)
@@ -201,11 +225,13 @@ def quick_filter(user_id: int, keys: list[str]) -> dict:
         for field, value in QUICK_FILTERS[key].items():
             if field in limits:
                 limits[field] = value
-    picks, seen = [], set()
+    # One card per base dish: never show Veg Burger or Chicken Burger at several restaurants.
+    picks, seen_bases = [], set()
     for group in search(user_id, max_price=limits["max_price"], min_rating=limits["min_rating"],
                         max_eta=limits["max_eta"], min_spice=limits["min_spice"], limit=20):
         for item in group["dishes"]:
-            if item["dish_id"] in seen:
+            base = _dish_base(item["name"])
+            if base in seen_bases:
                 continue
             # "Under" is strict: price < 200 and ETA < 30 (search itself allows equality).
             if limits["max_price"] is not None and item["price"] >= limits["max_price"]:
@@ -214,7 +240,7 @@ def quick_filter(user_id: int, keys: list[str]) -> dict:
                 continue
             if item["rating"] < limits["min_rating"]:
                 continue
-            seen.add(item["dish_id"])
+            seen_bases.add(base)
             stored = db.one("SELECT image FROM dishes WHERE id=?", item["dish_id"])
             picks.append({**item, "restaurant": group["name"],
                           "image": dish_image(item["name"], item["veg_type"],

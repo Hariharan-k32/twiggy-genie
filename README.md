@@ -2,10 +2,17 @@
 
 Food ordering over MCP: commerce backend, MCP server at `/mcp`, and the Genie web agent.
 
+- **Live app:** https://twiggy-genie-k32.onrender.com
+- **Repo:** https://github.com/Hariharan-k32/twiggy-genie
+
 ## Run
     pip install -r requirements.txt
     export LLM_API_KEY=your_key          # never commit it
     python -m app.server                 # http://localhost:8000
+
+`.env.example` lists every supported variable with placeholders (`cp .env.example .env` for
+reference; the app reads process environment variables, so export them or set them in the Render
+dashboard). Never put real secrets in `.env.example`, `.env.local`, `.neon` or git.
 
 | Variable | Default |
 |---|---|
@@ -14,7 +21,8 @@ Food ordering over MCP: commerce backend, MCP server at `/mcp`, and the Genie we
 | LLM_FALLBACK_MODEL | openai/gpt-oss-20b,qwen/qwen3.8-27b (comma-separated fallbacks tried in order when a model returns 429 or is unavailable; each model's quota is cooled down using its Retry-After/reset headers) |
 | LLM_RETRY_BUDGET | 10 (seconds a single chat reply may wait for busy models before saying Genie is busy; the pending preview is kept so retrying works) |
 | BASE_URL | http://localhost:8000 (set to the public URL when deployed) |
-| DB_PATH | genie.db |
+| DATABASE_URL | unset (SQLite locally; set a Postgres URL such as Neon in production) |
+| DB_PATH | genie.db (used when DATABASE_URL is unset) |
 | ENFORCE_HOURS | unset (set 1 to close restaurants outside opening hours) |
 | RESET_HOOK_URL | optional HTTPS webhook for password-reset emails |
 | RESEND_API_KEY + MAIL_FROM | optional HTTPS email provider for password-reset codes |
@@ -35,6 +43,39 @@ or question has to be set up in advance.
 
 In MCP Inspector choose Streamable HTTP, URL `$BASE_URL/mcp`, header `Authorization: Bearer <token>`.
 
+## Test logins
+Sign in on the live web app (`https://twiggy-genie-k32.onrender.com`) with either pre-created demo
+account (these are test accounts, not secrets):
+
+| Email | Password | Profile |
+|---|---|---|
+| `demo@twiggy.dev` | `TwiggyDemo123!` | non-veg, tree-nut allergen, Chennai, budget ₹500 |
+| `veg@twiggy.dev` | `TwiggyVeg123!` | veg, peanut allergen, Bengaluru, budget ₹400 |
+
+You can also sign up any new email + 8-character password in the app. For automated MCP tests use
+`POST /api/eval/token` above — it creates a fresh user for that profile and needs no account.
+
+## Required contract
+- `POST /api/eval/token` with `{diet, allergens, city, budget}` creates a fresh user and returns
+  `{"token": "..."}`, usable as the MCP bearer token.
+- `POST /mcp` (Streamable HTTP) requires `Authorization: Bearer <token>` and serves exactly
+  `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`,
+  `track_order` and `cancel_order` with typed schemas and the same outputs as the dataset brief.
+
+## Feature status
+| Requirement | Status | Evidence |
+|---|---|---|
+| M1 Auth and profile | Done | `POST /api/signup`, `POST /api/login`, salted scrypt password hashes, hashed bearer tokens, per-user profile (address, city, diet, allergens, budget) and editable preferences. Tests: `test_new_features.py`, `test_password_reset.py`, `test_security.py`. |
+| M2 Commerce API | Done | Search filters (cuisine, veg, price, rating, ETA, spice), menus, one-restaurant cart, preview/place/cancel, time-based order lifecycle simulator, closed-restaurant and city checks. Tests: `test_features.py`, `test_guardrails.py`. |
+| M3 MCP server | Done | `/mcp` Streamable HTTP with per-user bearer auth and exactly the 8 required typed tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`). `place_order` needs a single-use, expiring confirmation id from `preview_order`. Real client check: `python -m tests.mcp_smoke`. |
+| M4 Genie agent | Done | Uses the same 8 MCP tools over Streamable HTTP (but cannot call `place_order`; only the code confirmation gate can), multi-turn edits/quantity changes, one clarifying question when vague, streaming replies + tool trace, preview + "yes" before ordering. Tests: `test_genie_cards.py`, `test_guardrails.py`. |
+| M5 Guardrails in code | Done | `_blocked` enforces diet/allergen/city/open status on search, add, replace, reorder, group add and confirm; confirmation id hash/expiry/single-use; second confirmation above ₹2,000; restaurant descriptions are never sent to the model; prompt injection in menu data is ignored. Tests: `test_guardrails.py`, `test_security.py`, `test_features.py`. |
+| M6 Evals | Done | `evals/run.py` runs 40 sample intents in local or remote mode and reports task success, constraint violations, avg tool calls, latency and cost. Honest live results: 20/40 then 12/40, 0 constraint violations, 0 errors (see Results below). |
+| G1 Streaming replies + trace | Done | SSE `POST /api/chat` streams `text`, `tool`, `cards`/`restaurants`, `cart`, `order` events rendered in the chat UI. |
+| G2 Preference memory | Done | `POST /api/reorder` ("My usual") rebuilds the latest order with fresh safety checks; the agent prompt receives recent past-order dish names. |
+| G3 Live order tracking | Done | `track_order` MCP tool and `GET /api/orders/{id}/events` SSE stream drive live status updates in the order panel. |
+| Bonus | Done | Group orders with shared link + bill split (confirm gate in code), time-of-day suggestions, quick filters, favourites, order ratings, spending insights, profile editing. Hinglish/English replies are supported in the prompt; voice ordering is not implemented. |
+
 ## Web app features
 All endpoints below require the normal user bearer token (except `/healthz`), live in
 `app/web.py`, and call the same rule functions in `app/shop.py` as the MCP tools. The model
@@ -44,8 +85,8 @@ still has no tool to set location or place an order.
 |---|---|---|
 | Use my location | `POST /api/location` with `{lat, lng}` | Matches the browser coordinates to the nearest served city centre. If it is within 40 km, the user's city and lat/lng are updated and ETAs recalculate from the new coordinates. Changing city clears the cart and pending confirmations. If no served city is within 40 km, returns 400 and keeps the old city. Only `lat`/`lng` are read; address is never accepted. |
 | My usual (reorder) | `POST /api/reorder` | Rebuilds the cart from the signed-in user's latest order. Each line is re-checked against current diet, allergens, city and restaurant open status; unsafe/closed/delisted lines are skipped and listed in `skipped`. If nothing is safe, returns 400 and leaves the cart untouched. |
-| Time-of-day suggestions | `GET /api/suggestions` | Uses IST hour: 05–11 breakfast, 11–16 lunch, 16–19 snacks, otherwise dinner. Returns up to four diet/allergen-safe, open dishes plus a "surprise me" prompt and meal label. |
-| Quick filters | `GET /api/filters?filter=budget&filter=fast` | Chips: `budget` (price < ₹200), `fast` (ETA < 30 min), `rated` (dish and restaurant rating ≥ 4), `spicy` (spice ≥ 4). Multiple chips combine with AND. Unknown or empty filters return 400. |
+| Time-of-day suggestions | `GET /api/suggestions` | Uses IST hour: 05–11 breakfast, 11–16 lunch, 16–19 snacks, otherwise dinner. Returns up to four diet/allergen-safe, open dishes (one per base dish) plus a "surprise me" prompt and meal label. Meal words like `breakfast`, `lunch`, `dinner` or `snacks` also work as `search_restaurants` queries. |
+| Quick filters | `GET /api/filters?filter=budget&filter=fast` | Chips: `budget` (price < ₹200), `fast` (ETA < 30 min), `rated` (dish and restaurant rating ≥ 4), `spicy` (spice ≥ 4). Multiple chips combine with AND; results show at most one card per base dish (so Veg Burger is not repeated for five restaurants). Unknown or empty filters return 400. |
 | Group orders | `POST /api/groups`, `GET /api/groups/{id}`, `POST /api/groups/{id}/join`, `POST /api/groups/{id}/items`, `GET /api/groups/{id}/menu`, `POST /api/groups/{id}/items/remove`, `POST /api/groups/{id}/confirm` | Owner starts a group at one open restaurant in their city; share link `/g/<group_id>` expires after 30 minutes. Friends join, add dishes from the group's restaurant, and adjust/remove their own lines. Every dish is checked against **every** member's diet, allergens, city and open status on join, add and confirm; joins that conflict with existing items are rejected. Only the owner can confirm (others get 403); above ₹2,000 the owner confirms a second time (`confirm_high_value: true`). Confirmation creates a real order for the owner. Expired links reject join/add/remove/confirm. |
 | Food cards and dataset images | `GET /api/suggestions`, `GET /api/filters`, `GET /api/favourites`, `GET /api/restaurants`, `GET /api/groups/{id}/menu`, `GET /images/{filename}` | Every restaurant and dish record in `data/restaurants.json` and `data/dishes.json` has an `image` field pointing to a local photo in `web/images/` (seeded into the `image` DB column); suggestions, filter results, favourites, group menus, the restaurant list and Genie's chat results return that path. All 48 base dishes are available at open restaurants in every city (each city has every cuisine open), so a requested dish can be found wherever the user is. Every base dish has its own credited photo, so two different dishes never share an image; dishes with several credited photos (Vada Pav and the veg/chicken burgers) rotate them across restaurants so the same dish shows distinct representative photos at different restaurants. Food cards show photo, name, restaurant, price, ETA, rating and an Add button; photos are labeled "Representative image". Photos are freely licensed Wikimedia Commons images in `web/images/`, credited in `CREDITS.md`; unknown dishes or a failed load show `placeholder.svg`. Only allowlisted local filenames are served. |
 | Genie menu cards in chat | Streaming chat events | When Genie calls `search_restaurants` or `get_menu`, the agent emits a safe `cards` SSE event (sanitised dish fields only) and the chat renders food cards with the same Add/favourite actions as the sidebar. For restaurant-list requests ("show me restaurants in Bengaluru"), `search_restaurants` instead emits a safe `restaurants` SSE event with restaurant name, cuisine, city, rating, cover photo and id; the chat renders restaurant cards with a View menu button that asks Genie for that menu. The prompt keeps replies to 1-2 short sentences and tells Genie not to repeat card contents or write Markdown tables; if a table still arrives, the bubble renders it as a compact scrollable table using safe DOM nodes. Search matches dish names first (restaurant-name matches are only a fallback), so an asked-for dish is returned instead of unrelated dishes from a similarly named restaurant. Once a dish base (the same dish under another variant name or at another restaurant) or a restaurant card has been shown in a chat, the agent filters it out of later `search_restaurants` and `get_menu` results for that chat, and cards in one batch never repeat a base dish or share a photo; when every match was already shown the model is told so and suggests unseen options or a different filter. The MCP tools and their outputs are unchanged. |
@@ -63,7 +104,8 @@ still has no tool to set location or place an order.
     python -m tests.mcp_smoke            # needs the server running
 
 `tests/test_features.py` covers the original features (location radius/ETA/cart clearing,
-reorder re-checks, meal windows, quick filters, group orders). `tests/test_food_cards.py`
+reorder re-checks, meal windows and meal-word search, quick filters with no repeated base dish,
+group orders). `tests/test_food_cards.py`
 covers dataset image fields for all 240 restaurants (40 in each of the 6 cities) and 6072 dishes
 (1012 per city, including 72 burger options and 124 Vada Pav dishes across every city), full
 base-dish coverage at open restaurants in every city, unique credited photos per base dish,
@@ -75,12 +117,28 @@ the login-page reset flow (emailed 6-digit code and saved city + address fallbac
 resend cool-down, lockout, session invalidation, the restored sidebar menu layout, the
 no-store asset headers and the chat/quick-filter separation. `tests/test_genie_cards.py` covers
 sanitised chat card events, restaurant-list card events, no repeated base dish or photo within
-a batch or later turns, concise card-led replies, Markdown-table fallback rendering, cart
-replacement safety and agent recovery from a restaurant conflict. `tests/test_evals.py` covers the remote eval checks.
+a batch or later turns, meal-word searches, "how many restaurants" count handling, concise
+card-led replies, Markdown-table fallback rendering, cart replacement safety and agent recovery
+from a restaurant conflict. `tests/test_evals.py` covers the remote eval checks.
+
+## AI usage log
+- An AI coding assistant (OpenCode with a DeepSeek model) was used for pair programming: code
+  edits, test writing, image-credit lookups for Wikimedia Commons photos, data-catalogue
+  regeneration and documentation updates. Every change was checked with `pytest` (88 tests),
+  `node --check web/app.js`, live HTTP/MCP checks against the Render deployment, and manual review
+  of diffs; no AI-generated code was committed without a passing test run or live verification.
+- The shipped Genie chat agent itself uses an external LLM through an OpenAI-compatible API
+  (Groq `openai/gpt-oss-120b` with `openai/gpt-oss-20b` and `qwen/qwen3.8-27b` fallbacks, all
+  configurable). Model output is never trusted for safety: diet/allergen/price/order gates live in
+  Python code (`app/shop.py`, `app/rules.py`, `app/agent.py`).
+- MCP tool schemas and the model prompt are written by hand; the 40-intent eval suite measures
+  the model's task success honestly, including low-scoring runs, in the Results section above.
+- No user secrets, API keys or session data were sent to AI coding assistants; keys stay in
+  Render environment variables / local ignored env files.
 
 ## Deploy (Render)
 New > Blueprint > pick this repo. Set BASE_URL (your https URL), LLM_API_KEY and DATABASE_URL.
-Set secrets in the Render dashboard, never in the repo.
+Set secrets in the Render dashboard, never in the repo. `.env.example` documents every variable.
 
 ## Evals
 Local mode: start the server, then in a second terminal with the same environment run
