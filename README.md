@@ -74,8 +74,10 @@ You can also sign up any new email + 8-character password in the app. For automa
 | G1 Streaming replies + trace | Done | SSE `POST /api/chat` streams `text`, `tool`, `cards`/`restaurants`, `cart`, `order` events rendered in the chat UI. |
 | G2 Preference memory | Done | `POST /api/reorder` ("My usual") rebuilds the latest order with fresh safety checks; the agent prompt receives recent past-order dish names. |
 | G3 Live order tracking | Done | `track_order` MCP tool and `GET /api/orders/{id}/events` SSE stream drive live status updates in the order panel. |
+| Browse food without the model | Done | The default **🍽️ Browse food** tab lists every open restaurant in the user's city with how many dishes fit their diet and allergens, opens any menu, and searches dishes through deterministic endpoints (`GET /api/restaurants`, `GET /api/restaurants/{restaurant_id}/menu`, `GET /api/search?q=`) that apply the same `_blocked` rules as MCP. It never calls the LLM, so listing, browsing and finding a requested dish work even while the model is busy or out of quota. Add buttons use the same cart and the order is still confirmed in chat. Tests: `test_browse_app.py`. |
+| Safe empty-search explanations | Done | When a dish search matches nothing, `explain_search` says why (allergen, diet, price or filters) and offers only profile-safe alternatives; the Genie tool note now carries that reason plus those alternatives, and the prompt forbids inventing dish names/IDs, offering blocked dishes, or passing the profile budget as `max_price` unless the user asked for a price limit. Tests: `test_browse_app.py`, `test_genie_cards.py`. |
 | Bonus | Done | Group orders with shared link + bill split (confirm gate in code), time-of-day suggestions, quick filters, favourites, order ratings, spending insights, profile editing. Hinglish/English replies are supported in the prompt; voice ordering is not implemented. |
-| Older transcripts | Fixed | Quick filters show each base dish once, meal words work in search, \"how many restaurants\" returns the city count, already-shown cards are described as shown earlier (never \"not on the menu\"), and dish search tolerates spelling slips such as `biriyani`, `muttin`, `panner`, `chilly` and `parota`. Tests: `test_features.py`, `test_genie_cards.py`. |
+| Older transcripts | Fixed | Quick filters show each base dish once, meal words work in search, "how many restaurants" returns the city count, already-shown cards are described as shown earlier (never "not on the menu"), and dish search tolerates spelling slips such as `biriyani`, `muttin`, `panner`, `chilly` and `parota`. Empty searches explain the real allergen/diet/price reason instead of calling a dish unavailable, and the browse tab handles restaurants, menus and requested dishes without relying on the model. Tests: `test_features.py`, `test_genie_cards.py`, `test_browse_app.py`. |
 
 ## Web app features
 All endpoints below require the normal user bearer token (except `/healthz`), live in
@@ -84,6 +86,8 @@ still has no tool to set location or place an order.
 
 | Feature | Endpoint | Behaviour |
 |---|---|---|
+| Browse restaurants & menus (no model) | `GET /api/restaurants`, `GET /api/restaurants/{restaurant_id}/menu` | The web app opens on the **🍽️ Browse food** tab (the **🧞 Ask Genie** tab holds the chat). Restaurants returns `{restaurants, city, count}` for every open restaurant in the user's city, including a local cover photo and `safe_dish_count` (how many dishes fit the signed-in profile); restaurants with no safe dishes are still listed and say so honestly. The menu endpoint returns one restaurant's open, profile-safe dishes (same `_blocked` checks as MCP) plus `hidden_for_safety`; it returns 400 for an unknown or closed restaurant. Food cards support Add, favourite and cart replacement through the existing dialog, and checkout stays in chat with the confirmation gate. |
+| Browse dish search (no model) | `GET /api/search?q=` | Case- and typo-tolerant dish search across every open restaurant in the user's city. Returns `{query, city, dishes}` with local images, prices, ETA and restaurant name; if nothing matches, `advice` carries a plain-language reason (allergen, diet, price limit or filters) and up to four checked safe alternatives — a blocked dish is never returned as a dish or alternative. Empty `q` returns no dishes. This is the same search engine as `shop.search` and never needs an LLM turn. |
 | Use my location | `POST /api/location` with `{lat, lng}` | Matches the browser coordinates to the nearest served city centre. If it is within 40 km, the user's city and lat/lng are updated and ETAs recalculate from the new coordinates. Changing city clears the cart and pending confirmations. If no served city is within 40 km, returns 400 and keeps the old city. Only `lat`/`lng` are read; address is never accepted. |
 | My usual (reorder) | `POST /api/reorder` | Rebuilds the cart from the signed-in user's latest order. Each line is re-checked against current diet, allergens, city and restaurant open status; unsafe/closed/delisted lines are skipped and listed in `skipped`. If nothing is safe, returns 400 and leaves the cart untouched. |
 | Time-of-day suggestions | `GET /api/suggestions` | Uses IST hour: 05–11 breakfast, 11–16 lunch, 16–19 snacks, otherwise dinner. Returns up to four diet/allergen-safe, open dishes (one per base dish) plus a "surprise me" prompt and meal label. Meal words like `breakfast`, `lunch`, `dinner` or `snacks` also work as `search_restaurants` queries. |
@@ -120,7 +124,10 @@ no-store asset headers and the chat/quick-filter separation. `tests/test_genie_c
 sanitised chat card events, restaurant-list card events, no repeated base dish or photo within
 a batch or later turns, meal-word searches, "how many restaurants" count handling, concise
 card-led replies, Markdown-table fallback rendering, cart replacement safety and agent recovery
-from a restaurant conflict. `tests/test_evals.py` covers the remote eval checks.
+from a restaurant conflict. `tests/test_browse_app.py` covers the browse restaurants/menu/search
+endpoints, profile-safe alternatives and hidden-dish counts, the concrete empty-search note
+(allergen, price and safe alternatives), prompt guardrails against invented dishes/IDs and the
+DOM-only browse UI wiring. `tests/test_evals.py` covers the remote eval checks.
 
 ## AI usage log
 - An AI coding assistant (OpenCode with a DeepSeek model) was used for pair programming: code

@@ -60,13 +60,23 @@ PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in t
   in this chat (possibly under another spelling or variant): it is NOT missing or off the menu.
   Briefly say you already showed it above and the user can add it from that card, then offer a
   different dish, cuisine, budget or filter; never reply that it isn't on the menu.
-- If a search returns no dishes and there is no "already_shown" or other note, the dish is not
-  available in the user's city for their profile and filters (not on the menu, or excluded by
-  their diet/allergens). Say plainly it isn't available here and offer a similar safe dish;
-  mention raising the budget only when a max_price limit was actually set.
+- If a search returns no dishes and there is no note, the dish is not available in the user's
+  city for their profile and filters (not on the menu, or excluded by their diet/allergens).
+  Say plainly it isn't available here and offer a similar safe dish; mention raising the
+  budget only when a max_price limit was actually set.
+- When a tool result includes a note explaining why nothing matched (for example "skipped for
+  your profile: contains your allergen: tree nut" or "No paneer tikka fits under ₹200"), tell
+  the user that concrete reason in plain words. A dish skipped for their allergen or diet is
+  NOT safe for them: never offer it, never suggest a similar dish that was not returned as
+  safe, and never describe a blocked dish as available. Offer only dishes listed under "Safe alternatives" in that note or returned by a later search. If the only problem is price, say
+  the price found and that they can raise the limit.
+- Never invent dish names, restaurant names, prices, codes or IDs. Only name dishes and
+  restaurants that appear in tool results, cards or safe alternatives in a note (for example,
+  never invent codes like R102 or dishes like "classic chicken burger").
 - The user's profile is fixed. Never suggest, offer or ask about anything that conflicts with
   their diet or allergens (e.g. never mention non-veg for a veg profile). If the user asks for
   something not allowed, say it is not available for their profile and offer a safe alternative.
+  For a veg profile, never name chicken, mutton, fish, egg or other non-veg dishes at all.
 - When the user names any food, cuisine or restaurant (even with a small typo), or asks to list
   restaurants, call search_restaurants immediately with the right filters (e.g. the requested
   dish as query, cuisine, veg_only, max_price). Do not ask permission or a clarifying question
@@ -75,6 +85,12 @@ PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in t
   Pass the user's dish wording as the query even if it has a typo (for example "biriyani",
   "muttin biriyani", "panner"): search_restaurants folds common spelling variants and small
   typos itself, so "muttin biriyani" finds Mutton Biryani rather than returning nothing.
+- Only pass max_price when the user asks for a price limit in this message. Do not pass the
+  profile budget as max_price for an ordinary dish request; the budget is handled at order
+  preview. If the cart total later exceeds the budget, preview_order will say so.
+- If the user says "show restaurants", "show menu cards", "show the menu" or similar without
+  naming a dish, call search_restaurants with an empty query to list the restaurants in their
+  city; do not reply with a clarifying question.
 - When the user asks for a meal like "breakfast", "lunch", "dinner" or "snacks" (for example
   "Surprise me with a breakfast dish under ₹1000"), call search_restaurants with that meal word
   as query and the price as max_price; meal words match the meal's dishes. Never say no meal
@@ -267,7 +283,47 @@ def _with_meta(original, payload, **meta):
     return payload
 
 
-def _fresh_tool_data(name: str, data, user_text: str, state: dict):
+def _as_bool(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes"}
+    return bool(value)
+
+
+def _empty_search_note(user_id: int | None, args: dict | None, user_text: str) -> str:
+    """Concrete reason + genuinely safe alternatives for a zero-result search.
+
+    Calls shop.explain_search, which applies the same profile checks as the MCP tool
+    (blocked dishes are never offered as alternatives), so the model can explain
+    "not safe for your allergy" or "over budget" instead of guessing.
+    """
+    if user_id is None:
+        return ""
+    try:
+        from app import shop
+        raw = args if isinstance(args, dict) else {}
+        query = str(raw.get("query") or user_text or "").strip()
+        info = shop.explain_search(
+            user_id, query=query, cuisine=str(raw.get("cuisine") or ""),
+            veg_only=_as_bool(raw.get("veg_only")), max_price=raw.get("max_price"),
+            min_rating=raw.get("min_rating") or 0, max_eta=raw.get("max_eta"),
+            min_spice=raw.get("min_spice") or 1)
+    except Exception:
+        return ""
+    parts = []
+    message = str(info.get("message") or "").strip()
+    if message:
+        parts.append(f"Why: {message}")
+    alternatives = [a for a in info.get("alternatives") or [] if isinstance(a, dict)]
+    if alternatives:
+        listed = "; ".join(f"{a.get('name')} at {a.get('restaurant')} (₹{a.get('price')})"
+                           for a in alternatives[:4])
+        parts.append(f"Safe alternatives you may offer (already checked for the user's diet and "
+                     f"allergens): {listed}.")
+    return " ".join(parts)
+
+
+def _fresh_tool_data(name: str, data, user_text: str, state: dict,
+                     user_id: int | None = None, args: dict | None = None):
     """Narrow search/menu results to cards not shown earlier in this chat.
 
     The MCP tools and their outputs are unchanged; the agent filters its own view
@@ -380,12 +436,17 @@ def _fresh_tool_data(name: str, data, user_text: str, state: dict):
                      "Briefly say you already showed it above and the user can add it from that "
                      "card; optionally suggest a different dish, cuisine, budget or filter.")
         if not groups:
-            return _with_meta(
-                data, [],
-                note="No dishes matched this search in the user's city for their profile and "
-                     "filters. Say plainly it is not available here and offer a similar safe "
-                     "dish. Mention the budget only if you passed max_price; otherwise do not "
-                     "blame the budget.")
+            diagnosis = _empty_search_note(user_id, args, user_text)
+            note = ("No dishes matched this search in the user's city for their profile and "
+                    "filters. Say plainly it is not available here and offer a similar safe "
+                    "dish. Mention the budget only if you passed max_price; otherwise do not "
+                    "blame the budget.")
+            if diagnosis:
+                note += (" " + diagnosis + " Explain the concrete reason from this note "
+                         "(allergen, diet, price or filters), never call a blocked dish "
+                         "available, and only offer alternatives listed in this note or "
+                         "returned by a later safe search.")
+            return _with_meta(data, [], note=note)
         return _with_meta(data, [])
 
     if name == "get_menu":
@@ -569,7 +630,8 @@ async def run_turn(token: str, user_id: int, text: str, emit) -> dict:
                             "detail": "" if ok else data})
                 if ok:
                     if name in ("search_restaurants", "get_menu"):
-                        data = _fresh_tool_data(name, data, text, state)
+                        data = _fresh_tool_data(name, data, text, state,
+                                                user_id=user_id, args=args)
                     card = card_event(name, data, text)
                     if card:
                         await emit(card)

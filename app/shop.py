@@ -223,6 +223,195 @@ def search(user_id: int, query: str = "", cuisine: str = "", veg_only: bool = Fa
     return ranked[: max(1, min(limit, 50))]
 
 
+def _browse_dish(user, dish) -> dict:
+    """A safe dish shaped for the web food cards (same fields as search + photo)."""
+    item = _view(user, dish)
+    item.update({
+        "restaurant": dish["restaurant"], "restaurant_id": dish["restaurant_id"],
+        "cuisine": dish["cuisine"],
+        "image": dish_image(dish["name"], dish["veg_type"], dish["image"]),
+    })
+    return item
+
+
+def _title_base(base: str) -> str:
+    return " ".join(word[:1].upper() + word[1:] for word in base.split())
+
+
+def _safe_alternatives(user, rows, exclude_bases, limit=4, cuisine=None, max_price=None,
+                       veg_only=False, min_rating=0, max_eta=None, min_spice=1) -> list[dict]:
+    """Up to `limit` dishes the profile can really eat, one per base dish, never blocked ones."""
+    picks, seen = [], set()
+    preferred = (cuisine or "").lower()
+    ordered = sorted(rows, key=lambda d: (0 if preferred and d["cuisine"].lower() == preferred else 1,
+                                          -d["rating"]))
+    for dish in ordered:
+        base = _dish_base(dish["name"])
+        if base in exclude_bases or base in seen or _blocked(user, dish):
+            continue
+        if veg_only and dish["veg_type"] != "veg":
+            continue
+        if max_price is not None and dish["price"] > max_price:
+            continue
+        if dish["restaurant_rating"] < min_rating or dish["spice_level"] < min_spice:
+            continue
+        item = _browse_dish(user, dish)
+        if max_eta is not None and item["eta_minutes"] > max_eta:
+            continue
+        seen.add(base)
+        picks.append(item)
+        if len(picks) == limit:
+            break
+    return picks
+
+
+def explain_search(user_id: int, query: str = "", cuisine: str = "", veg_only: bool = False,
+                   max_price: int | None = None, min_rating: float = 0,
+                   max_eta: int | None = None, min_spice: int = 1) -> dict:
+    """Explain why a search matched nothing and offer genuinely safe alternatives.
+
+    Web/agent helper only: the MCP search output is unchanged. _blocked runs before every
+    other check, so a blocked dish can never appear in the explanation's alternatives.
+    """
+    user = _user(user_id)
+    city = user["city"]
+    shown_query = " ".join(str(query or "").strip().split())[:80]
+    q = _normalise_query(shown_query)
+    rows = db.all_rows(DISH_SQL + " WHERE r.city=? ORDER BY d.rating DESC", city)
+    if not q:
+        return {"query": "", "city": city, "kind": "empty",
+                "message": "Type a dish or restaurant name to search.",
+                "alternatives": _safe_alternatives(user, rows, set())}
+    needle, meal = _search_needle(q), _search_meal(q)
+    blocked, price, other, matched_bases = [], [], [], set()
+    for dish in rows:
+        matched = (_matches_meal(dish, meal) if meal is not None
+                   else _search_match(q, needle, dish["name"].lower()))
+        if not matched:
+            continue
+        matched_bases.add(_dish_base(dish["name"]))
+        reason = _blocked(user, dish)
+        if reason:
+            blocked.append((dish, reason))
+            continue
+        if cuisine and cuisine.lower() != dish["cuisine"].lower():
+            other.append((dish, f"is {dish['cuisine']} cuisine, not {cuisine}"))
+            continue
+        if veg_only and dish["veg_type"] != "veg":
+            other.append((dish, "is not vegetarian"))
+            continue
+        if max_price is not None and dish["price"] > max_price:
+            price.append(dish)
+            continue
+        if dish["restaurant_rating"] < min_rating:
+            other.append((dish, f"is rated {dish['restaurant_rating']}, below {min_rating}"))
+            continue
+        if dish["spice_level"] < min_spice:
+            other.append((dish, f"has spice level {dish['spice_level']}, below {min_spice}"))
+            continue
+        item = _view(user, dish)
+        if max_eta is not None and item["eta_minutes"] > max_eta:
+            other.append((dish, f"takes about {item['eta_minutes']} min, over {max_eta} min"))
+    parts, kind, cuisines = [], "no_match", []
+    label = lambda reason: reason.replace("_", " ")
+
+    def clauses(items):
+        grouped = {}
+        for dish, reason in items:
+            grouped.setdefault((_dish_base(dish["name"]), label(reason)), 0)
+            grouped[(_dish_base(dish["name"]), label(reason))] += 1
+        return [(base, reason) for base, reason in sorted(grouped)]
+
+    if blocked:
+        grouped = {}
+        for dish, reason in blocked:
+            grouped.setdefault(_dish_base(dish["name"]), set()).add(label(reason))
+        parts.append("; ".join(
+            f"{_title_base(base)} matches \"{shown_query}\" but is skipped for your profile: "
+            f"{', '.join(sorted(reasons))}" for base, reasons in grouped.items()) + ".")
+        kind = "blocked"
+        cuisines += [dish["cuisine"] for dish, _ in blocked]
+    if price:
+        cheapest = min(price, key=lambda d: d["price"])
+        parts.append(f"No {q} fits under ₹{max_price}: the cheapest match is {cheapest['name']} "
+                     f"at ₹{cheapest['price']} from {cheapest['restaurant']}.")
+        if kind == "no_match":
+            kind = "price"
+        cuisines += [dish["cuisine"] for dish in price]
+    if other:
+        parts.append("; ".join(f"{_title_base(base)} {reason}" for base, reason in clauses(other)) + ".")
+        if kind == "no_match":
+            kind = "filters"
+        cuisines += [dish["cuisine"] for dish, _ in other]
+    exclude = set(matched_bases) if parts else set()
+    if not parts:
+        open_rows = db.all_rows("SELECT id, name, cuisine, is_open, open_hours FROM restaurants "
+                                "WHERE city=? ORDER BY rating DESC", city)
+        restaurants = [r for r in open_rows if is_open(r["is_open"], r["open_hours"])
+                       and _search_match(q, needle, r["name"].lower())]
+        for r in restaurants:
+            r_dishes = [d for d in rows if d["restaurant_id"] == r["id"]]
+            if any(not _blocked(user, d) for d in r_dishes):
+                continue
+            reasons = []
+            for d in r_dishes:
+                reason = _blocked(user, d)
+                if reason and label(reason) not in reasons:
+                    reasons.append(label(reason))
+            detail = ", ".join(reasons[:2]) if reasons else "no safe dishes"
+            parts.append(f"{r['name']} is in {city}, but none of its dishes fit your profile ({detail})")
+            cuisines.append(r["cuisine"])
+    if not parts:
+        parts.append(f"Nothing named \"{shown_query}\" is on any open menu or restaurant list in {city}.")
+    alternatives = _safe_alternatives(user, rows, exclude, cuisine=cuisines[0] if cuisines else None,
+                                      max_price=max_price, veg_only=veg_only,
+                                      min_rating=min_rating, max_eta=max_eta, min_spice=min_spice)
+    return {"query": shown_query, "city": city, "kind": kind, "message": " ".join(parts),
+            "alternatives": alternatives}
+
+
+def browse_search(user_id: int, query: str = "", limit: int = 24) -> dict:
+    """Dish/restaurant search for the web app (no model involved)."""
+    user = _user(user_id)
+    shown = " ".join(str(query or "").strip().split())[:80]
+    if not shown:
+        return {"query": "", "city": user["city"], "dishes": [], "advice": None}
+    dishes, seen = [], set()
+    for group in search(user_id, query=shown, limit=50):
+        for item in group["dishes"]:
+            if item["dish_id"] in seen:
+                continue
+            seen.add(item["dish_id"])
+            stored = db.one("SELECT image FROM dishes WHERE id=?", item["dish_id"])
+            dishes.append({**item, "restaurant": group["name"], "restaurant_id": group["restaurant_id"],
+                           "image": dish_image(item["name"], item["veg_type"],
+                                               stored["image"] if stored else None)})
+    advice = None if dishes else explain_search(user_id, shown)
+    return {"query": shown, "city": user["city"], "dishes": dishes[:max(1, min(limit, 48))],
+            "advice": advice}
+
+
+def browse_menu(user_id: int, restaurant_id: str) -> dict:
+    """One restaurant's safe, priced dishes with photos for the web menu page."""
+    user = _user(user_id)
+    restaurant = db.one("SELECT id, name, cuisine, rating, city, is_open, open_hours, image "
+                        "FROM restaurants WHERE id=?", restaurant_id)
+    dishes = db.all_rows(DISH_SQL + " WHERE r.id=? ORDER BY d.id", restaurant_id)
+    if restaurant is None or not dishes:
+        raise ShopError("restaurant not found")
+    if not is_open(dishes[0]["is_open"], dishes[0]["open_hours"]):
+        raise ShopError("the restaurant is closed")
+    safe = [_browse_dish(user, d) for d in dishes if not _blocked(user, d)]
+    safe.sort(key=lambda item: (-item["rating"], item["name"].lower()))
+    return {
+        "restaurant": {"restaurant_id": restaurant["id"], "name": restaurant["name"],
+                       "cuisine": restaurant["cuisine"], "rating": restaurant["rating"],
+                       "city": restaurant["city"],
+                       "image": restaurant_image(restaurant["cuisine"], restaurant["image"])},
+        "dishes": safe, "hidden_for_safety": len(dishes) - len(safe),
+    }
+
+
 def meal_suggestions(user_id: int, hour: int | None = None) -> dict:
     """Safe dish ideas for the current IST meal window, ranked by rating."""
     user = _user(user_id)
@@ -491,12 +680,18 @@ GROUP_ITEM_SQL = """SELECT gi.user_id member_id, gi.quantity group_quantity, u.e
 
 
 def list_restaurants(user_id: int) -> list[dict]:
-    """Open restaurants in the user's city, for starting a group order."""
+    """Open restaurants in the user's city, with how many dishes fit their profile."""
     user = _user(user_id)
     rows = db.all_rows("SELECT id, name, cuisine, rating, city, is_open, open_hours, image "
                        "FROM restaurants WHERE city=? ORDER BY rating DESC", user["city"])
+    counts: dict[str, int] = {}
+    for dish in db.all_rows(DISH_SQL + " WHERE r.city=?", user["city"]):
+        if not _blocked(user, dish):
+            counts[dish["restaurant_id"]] = counts.get(dish["restaurant_id"], 0) + 1
     return [{"restaurant_id": r["id"], "name": r["name"], "cuisine": r["cuisine"],
-             "rating": r["rating"], "image": restaurant_image(r["cuisine"], r["image"])}
+             "rating": r["rating"], "city": r["city"],
+             "image": restaurant_image(r["cuisine"], r["image"]),
+             "safe_dish_count": counts.get(r["id"], 0)}
             for r in rows if is_open(r["is_open"], r["open_hours"])]
 
 

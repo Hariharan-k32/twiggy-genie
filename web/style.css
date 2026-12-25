@@ -599,6 +599,100 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
   align-items: start;
 }
 
+.main-col { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+
+/* View switcher + browse restaurants / menus (works without the model) */
+.view-tabs {
+  display: inline-flex; align-self: flex-start; gap: 4px;
+  padding: 4px; border-radius: 999px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+}
+.view-tab {
+  border: 0; background: transparent; color: var(--muted);
+  font-size: 13px; font-weight: 650; padding: 8px 16px;
+  border-radius: 999px; cursor: pointer; white-space: nowrap;
+  transition: background .16s, color .16s, box-shadow .16s;
+}
+.view-tab:hover { color: var(--text); }
+.view-tab.is-active {
+  background: var(--surface); color: var(--brand-2);
+  box-shadow: 0 6px 16px -8px rgba(62, 32, 10, .45),
+    inset 0 0 0 1px color-mix(in srgb, var(--brand) 28%, transparent);
+}
+
+.browse-card {
+  border-radius: 28px;
+  padding: 20px 22px 22px;
+  min-height: 560px;
+  background:
+    radial-gradient(600px 260px at 100% 0%, rgba(232, 88, 26, .07), transparent 65%),
+    linear-gradient(180deg, var(--surface), var(--bg-soft));
+  animation: riseIn .45s cubic-bezier(.2, .8, .2, 1) both;
+}
+.browse-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 10px 14px; flex-wrap: wrap; margin-bottom: 14px;
+}
+.browse-heading { min-width: 0; flex: 1; }
+.browse-eyebrow {
+  margin: 0 0 3px; font-size: 10.5px; font-weight: 700;
+  letter-spacing: .14em; text-transform: uppercase; color: var(--brand-2);
+}
+.browse-head h2 { font-family: var(--font-display); font-size: 1.5rem; font-weight: 600; line-height: 1.2; }
+.browse-sub { margin-top: 5px; font-size: 12.5px; color: var(--muted); }
+.browse-search {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 6px 6px 13px;
+  border: 1.5px solid var(--border); border-radius: 16px;
+  background: var(--bg-soft); box-shadow: var(--shadow-xs);
+  transition: border-color .18s, box-shadow .18s;
+}
+.browse-search:focus-within {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 4px rgba(232, 88, 26, .12), var(--shadow-xs);
+}
+.browse-search-icon { font-size: 15px; opacity: .75; flex-shrink: 0; }
+.browse-search input {
+  flex: 1; min-width: 0; border: 0; outline: none;
+  background: transparent; padding: 9px 2px;
+  font-size: 14.5px; color: var(--text);
+}
+.browse-search input::placeholder { color: var(--muted); opacity: .8; }
+.browse-search input::-webkit-search-cancel-button { display: none; }
+.browse-clear { width: 30px; height: 30px; border-radius: 9px; font-size: 12px; flex-shrink: 0; }
+.browse-body { margin-top: 16px; display: flex; flex-direction: column; gap: 12px; }
+.browse-grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 13px; }
+.browse-restaurant-card .food-photo { aspect-ratio: 16 / 9; }
+.browse-restaurant-card.is-empty { opacity: .84; }
+.browse-count { font-weight: 650; color: var(--accent-strong); }
+.browse-count.is-empty { color: var(--muted); }
+.browse-loading { padding: 26px 6px; text-align: center; color: var(--muted); font-size: 13.5px; }
+.browse-notice {
+  padding: 14px 16px; border-radius: 16px;
+  border: 1px dashed var(--border-strong); background: var(--surface-2);
+  font-size: 13.5px; color: var(--text);
+}
+.browse-notice.is-warn {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--warn-fg) 35%, transparent);
+  background: var(--warn-bg); color: var(--warn-fg);
+}
+.browse-advice {
+  padding: 14px 16px; border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--brand) 34%, var(--border));
+  background: var(--brand-soft);
+  font-size: 13.5px; line-height: 1.5; color: var(--text);
+}
+.browse-subhead { margin: 4px 0 -2px; font-size: 13px; font-weight: 700; letter-spacing: .01em; color: var(--brand-2); }
+.browse-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.browse-budget {
+  font-size: 11.5px; font-weight: 650; color: var(--muted);
+  padding: 5px 10px; border-radius: 999px;
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.browse-foot { margin-top: 2px; }
+
 .chat-card {
   position: sticky;
   top: 78px;
@@ -1357,6 +1451,7 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
   .hero-points { grid-template-columns: 1fr 1fr; }
   .workspace { grid-template-columns: 1fr; max-width: 780px; }
   .chat-card { position: static; height: min(72vh, 660px); min-height: 500px; }
+  .browse-card { min-height: 0; }
 }
 
 @media (max-width: 620px) {
@@ -1375,6 +1470,10 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
   .auth-card { padding: 24px 18px 20px; border-radius: 24px; }
   .workspace { padding: 12px 10px 32px; gap: 14px; }
   .chat-card { height: 72vh; min-height: 440px; border-radius: 22px; }
+  .browse-card { padding: 15px 13px 16px; border-radius: 22px; min-height: 0; }
+  .browse-head h2 { font-size: 1.3rem; }
+  .browse-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .view-tab { padding: 7px 13px; font-size: 12.5px; }
   .chat-head { padding: 13px 14px; }
   .chat { padding: 14px; gap: 12px; }
   .msg { max-width: 95%; }

@@ -149,7 +149,30 @@ async def restaurants(request: Request):
     _, user_id = bearer(request)
     if user_id is None:
         return JSONResponse({"error": "log in first"}, 401)
-    return JSONResponse({"restaurants": shop.list_restaurants(user_id)})
+    row = db.one("SELECT city FROM users WHERE id=?", user_id)
+    listed = shop.list_restaurants(user_id)
+    return JSONResponse({"restaurants": listed, "city": row["city"] if row else "", "count": len(listed)})
+
+
+async def restaurant_menu(request: Request):
+    """Full safe menu of one restaurant with photos, for the deterministic browse view."""
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    try:
+        data = shop.browse_menu(user_id, str(request.path_params["restaurant_id"]))
+    except ShopError as error:
+        return JSONResponse({"error": str(error)}, 400)
+    return JSONResponse(data)
+
+
+async def search_dishes(request: Request):
+    """Dish/restaurant search for the web app. Works without the model."""
+    _, user_id = bearer(request)
+    if user_id is None:
+        return JSONResponse({"error": "log in first"}, 401)
+    query = str(request.query_params.get("q", "")).strip()[:80]
+    return JSONResponse(shop.browse_search(user_id, query))
 
 
 async def group_create(request: Request):
@@ -522,6 +545,8 @@ def register(mcp) -> None:
     mcp.custom_route("/api/suggestions", methods=["GET"])(suggestions)
     mcp.custom_route("/api/filters", methods=["GET"])(filters)
     mcp.custom_route("/api/restaurants", methods=["GET"])(restaurants)
+    mcp.custom_route("/api/restaurants/{restaurant_id}/menu", methods=["GET"])(restaurant_menu)
+    mcp.custom_route("/api/search", methods=["GET"])(search_dishes)
     mcp.custom_route("/api/groups", methods=["POST"])(group_create)
     mcp.custom_route("/api/groups/{group_id}", methods=["GET"])(group_get)
     mcp.custom_route("/api/groups/{group_id}/join", methods=["POST"])(group_join)

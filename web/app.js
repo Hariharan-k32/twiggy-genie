@@ -573,6 +573,8 @@ async function show() {
     ordersState.forEach((order, id) => { if (!isTerminal(order.status)) trackOrder(id); });
     initGroupView();
     if (!document.getElementById("chat").dataset.started) startChat();
+    if (!browseState.initialized) { browseState.initialized = true; setView("browse"); }
+    loadBrowseRestaurants();
   } catch (_) {
     showAuth();
     if (token) toast("Could not reach the server. Please try again.", "error");
@@ -681,7 +683,7 @@ function bindProfile() {
       renderProfile(profile);
       const cartResponse = await api("/api/cart");
       if (cartResponse.ok) showCart(await cartResponse.json());
-      await Promise.all([loadSuggestions(), loadFavorites()]);
+      await Promise.all([loadSuggestions(), loadFavorites(), refreshBrowse()]);
       const removed = data.removed_from_cart || [];
       closeProfileEdit();
       toast(removed.length
@@ -1045,10 +1047,246 @@ function bindFilters() {
       const data = await response.json().catch(() => ({}));
       if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
       if (!response.ok) { toast(data.error || "Could not apply filters.", "error"); return; }
+      setView("chat");
       renderFilterBubble(data);
     } catch (_) {
       toast("Network error while filtering dishes.", "error");
     }
+  });
+}
+
+// ---------- browse: real restaurant & menu view (works without the model) ----------
+let currentView = "browse";
+let browseState = { mode: "restaurants", restaurantId: null, query: "", initialized: false };
+
+function setView(view) {
+  currentView = view === "chat" ? "chat" : "browse";
+  const chat = currentView === "chat";
+  $("browseView").hidden = chat;
+  $("chatView").hidden = !chat;
+  $("tabBrowse").classList.toggle("is-active", !chat);
+  $("tabChat").classList.toggle("is-active", chat);
+  $("tabBrowse").setAttribute("aria-pressed", String(!chat));
+  $("tabChat").setAttribute("aria-pressed", String(chat));
+  if (chat) {
+    scrollChat();
+    if (!$("message").disabled) $("message").focus();
+  }
+}
+
+function browseHeading(title, subtitle) {
+  $("browseTitle").textContent = title;
+  $("browseSub").textContent = subtitle || "";
+}
+
+function browseNotice(message, extraClass) {
+  const box = el("div", "browse-notice" + (extraClass ? " " + extraClass : ""));
+  box.append(el("p", "", message));
+  return box;
+}
+
+function browseBackButton() {
+  const back = el("button", "btn ghost small browse-back", "← All restaurants");
+  back.type = "button";
+  back.addEventListener("click", () => loadBrowseRestaurants());
+  return back;
+}
+
+function browseDishGrid(dishes) {
+  const grid = el("div", "food-grid browse-grid");
+  dishes.forEach((dish) => grid.append(foodCard(dish)));
+  return grid;
+}
+
+function browseRestaurantCard(restaurant) {
+  const count = Number(restaurant.safe_dish_count || 0);
+  const card = el("article", "food-card restaurant-card browse-restaurant-card" + (count ? "" : " is-empty"));
+  card.append(createFoodPhoto(restaurant));
+  const body = el("div", "food-body");
+  body.append(el("h4", "food-name", restaurant.name || "Restaurant"));
+  const sub = [restaurant.cuisine, restaurant.city].filter(Boolean).join(" · ");
+  if (sub) body.append(el("p", "food-restaurant", sub));
+  const meta = el("div", "food-meta");
+  meta.append(el("span", "restaurant-rating", `⭐ ${restaurant.rating}`));
+  meta.append(el("span", count ? "browse-count" : "browse-count is-empty",
+    count ? `${count} dish${count === 1 ? "" : "es"} fit your profile` : "No dishes fit your profile"));
+  body.append(meta);
+  const actions = el("div", "food-actions");
+  const view = el("button", "btn primary small", count ? "View menu" : "See menu");
+  view.type = "button";
+  view.addEventListener("click", () => openBrowseMenu(restaurant.restaurant_id));
+  actions.append(view);
+  body.append(actions);
+  card.append(body);
+  return card;
+}
+
+async function loadBrowseRestaurants() {
+  browseState = { ...browseState, mode: "restaurants", restaurantId: null, query: "" };
+  $("browseSearch").value = "";
+  $("browseSearchClear").hidden = true;
+  const body = $("browseBody");
+  browseHeading("Restaurants near you", "Loading open restaurants…");
+  body.textContent = "";
+  body.append(el("p", "browse-loading", "Loading open restaurants and menus…"));
+  try {
+    const response = await api("/api/restaurants");
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+    body.textContent = "";
+    if (!response.ok) {
+      browseHeading("Restaurants", "");
+      body.append(browseNotice(data.error || "Could not load restaurants."));
+      return;
+    }
+    const restaurants = Array.isArray(data.restaurants) ? data.restaurants : [];
+    const city = data.city || (profile && profile.city) || "your city";
+    const withSafe = restaurants.filter((r) => Number(r.safe_dish_count || 0) > 0).length;
+    browseHeading(`Restaurants in ${city}`,
+      `${restaurants.length} open restaurants · ${withSafe} with dishes that fit your diet and allergens`);
+    if (!restaurants.length) {
+      body.append(browseNotice("No open restaurants in your city right now. Try again a little later."));
+      return;
+    }
+    const grid = el("div", "food-grid browse-grid restaurant-grid");
+    restaurants.forEach((r) => grid.append(browseRestaurantCard(r)));
+    body.append(grid);
+    body.append(el("p", "muted tiny browse-foot",
+      "Every menu is filtered for your profile: dishes with your allergens or outside your diet are never shown. Images are representative."));
+  } catch (_) {
+    body.textContent = "";
+    browseHeading("Restaurants", "");
+    body.append(browseNotice("Network error while loading restaurants. Please try again."));
+  }
+}
+
+async function openBrowseMenu(restaurantId) {
+  browseState = { ...browseState, mode: "menu", restaurantId, query: "" };
+  $("browseSearch").value = "";
+  $("browseSearchClear").hidden = true;
+  const body = $("browseBody");
+  browseHeading("Menu", "Loading menu…");
+  body.textContent = "";
+  body.append(el("p", "browse-loading", "Loading dishes…"));
+  try {
+    const response = await api(`/api/restaurants/${encodeURIComponent(restaurantId)}/menu`);
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+    body.textContent = "";
+    if (!response.ok) {
+      browseHeading("Menu", "");
+      body.append(browseNotice(data.error || "Could not load that menu."));
+      body.append(browseBackButton());
+      return;
+    }
+    const restaurant = data.restaurant || {};
+    const dishes = Array.isArray(data.dishes) ? data.dishes : [];
+    const hidden = Number(data.hidden_for_safety || 0);
+    browseHeading(restaurant.name || "Menu",
+      [restaurant.cuisine, restaurant.city, `⭐ ${restaurant.rating}`].filter(Boolean).join(" · "));
+    const bar = el("div", "browse-toolbar");
+    bar.append(browseBackButton());
+    if (profile && profile.budget) bar.append(el("span", "browse-budget", `Your order budget: ₹${profile.budget}`));
+    body.append(bar);
+    if (!dishes.length) {
+      body.append(browseNotice(`None of the dishes at ${restaurant.name || "this restaurant"} fit your diet and allergens, so they are hidden for your safety. Try another restaurant.`, "is-warn"));
+      return;
+    }
+    body.append(browseDishGrid(dishes));
+    if (hidden) {
+      body.append(el("p", "muted tiny browse-foot",
+        `${hidden} dish${hidden === 1 ? " does" : "es do"} not fit your profile and ${hidden === 1 ? "is" : "are"} hidden for your safety.`));
+    }
+    body.append(el("p", "muted tiny browse-foot",
+      "Add dishes to your cart, then review and place the order in chat."));
+  } catch (_) {
+    body.textContent = "";
+    browseHeading("Menu", "");
+    body.append(browseNotice("Network error while loading the menu. Please try again."));
+    body.append(browseBackButton());
+  }
+}
+
+async function runBrowseSearch(rawQuery) {
+  const query = String(rawQuery || "").trim();
+  if (!query) { await loadBrowseRestaurants(); return; }
+  browseState = { ...browseState, mode: "search", restaurantId: null, query };
+  $("browseSearch").value = query;
+  $("browseSearchClear").hidden = false;
+  const body = $("browseBody");
+  browseHeading(`Results for “${query}”`, "Searching menus…");
+  body.textContent = "";
+  body.append(el("p", "browse-loading", "Searching every open restaurant for you…"));
+  try {
+    const response = await api(`/api/search?q=${encodeURIComponent(query)}`);
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) { forceLogout("Session expired. Please log in again."); return; }
+    body.textContent = "";
+    if (!response.ok) {
+      browseHeading(`Results for “${query}”`, "");
+      body.append(browseNotice(data.error || "Search failed. Please try again."));
+      return;
+    }
+    const dishes = Array.isArray(data.dishes) ? data.dishes : [];
+    const advice = data.advice || null;
+    const city = data.city || (profile && profile.city) || "your city";
+    if (dishes.length) {
+      browseHeading(`Results for “${query}”`,
+        `${dishes.length} dish${dishes.length === 1 ? "" : "es"} match in ${city} · checked against your diet and allergens`);
+      body.append(browseDishGrid(dishes));
+      body.append(el("p", "muted tiny browse-foot",
+        "Every dish shown is safe for your profile. Add to cart, then review the order in chat."));
+      return;
+    }
+    const message = advice && advice.message
+      ? advice.message : `Nothing named “${query}” is on an open menu in ${city}.`;
+    browseHeading(`No matches for “${query}”`, `We checked every open menu in ${city} for your profile`);
+    const notice = el("div", "browse-advice");
+    notice.append(el("p", "", message));
+    body.append(notice);
+    const alternatives = advice && Array.isArray(advice.alternatives) ? advice.alternatives : [];
+    if (alternatives.length) {
+      body.append(el("h3", "browse-subhead", "Safe picks for you instead"));
+      body.append(browseDishGrid(alternatives));
+    } else {
+      body.append(browseNotice("Try a different dish or browse the restaurants list."));
+    }
+    const bar = el("div", "browse-toolbar");
+    bar.append(browseBackButton());
+    body.append(bar);
+  } catch (_) {
+    body.textContent = "";
+    browseHeading(`Results for “${query}”`, "");
+    body.append(browseNotice("Network error while searching. Please try again."));
+  }
+}
+
+function refreshBrowse() {
+  if (browseState.mode === "menu" && browseState.restaurantId) {
+    return openBrowseMenu(browseState.restaurantId);
+  }
+  if (browseState.mode === "search" && browseState.query) {
+    return runBrowseSearch(browseState.query);
+  }
+  return loadBrowseRestaurants();
+}
+
+function bindBrowse() {
+  $("tabBrowse").addEventListener("click", () => setView("browse"));
+  $("tabChat").addEventListener("click", () => setView("chat"));
+  $("browseAskBtn").addEventListener("click", () => setView("chat"));
+  $("browseSearchForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    runBrowseSearch($("browseSearch").value);
+  });
+  $("browseSearch").addEventListener("input", () => {
+    $("browseSearchClear").hidden = !$("browseSearch").value;
+  });
+  $("browseSearchClear").addEventListener("click", () => {
+    $("browseSearch").value = "";
+    $("browseSearchClear").hidden = true;
+    loadBrowseRestaurants();
+    $("browseSearch").focus();
   });
 }
 
@@ -1068,7 +1306,7 @@ function showCart(cart) {
     const empty = el("div", "cart-empty");
     empty.append(el("div", "cart-empty-icon", "🍽️"));
     empty.append(el("p", "", "Your cart is empty"));
-    empty.append(el("p", "muted tiny", "Ask Genie for a suggestion and it will add a safe dish for you."));
+    empty.append(el("p", "muted tiny", "Browse restaurants and add a dish, or ask Genie for a suggestion."));
     body.append(empty);
     $("cartFooter").hidden = true;
     return;
@@ -2118,10 +2356,12 @@ function bindChat() {
   $("suggestions").addEventListener("click", (event) => {
     const button = event.target.closest("[data-prompt]");
     if (!button) return;
+    setView("chat");
     sendMessage(button.dataset.prompt || button.textContent);
   });
 
   $("reviewBtn").addEventListener("click", () => {
+    setView("chat");
     sendMessage("Review my cart and show the order preview.");
     $("message").focus();
   });
@@ -2191,6 +2431,7 @@ function init() {
   setAuthMode("login");
   syncAllergenChips();
   bindAuth();
+  bindBrowse();
   bindChat();
   bindOrders();
   bindLocation();

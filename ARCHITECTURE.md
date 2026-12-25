@@ -2,17 +2,18 @@
 
     Browser --SSE--> Genie agent --MCP (Streamable HTTP, user token)--> MCP tools --> shop.py --> SQLite / Postgres
     Claude / Cursor / Inspector --------------MCP-------------------------^
-    Browser --REST--> app/web.py (cart, orders, favourites, insights, profile, location, reorder, filters, groups) --> shop.py / rules.py
+    Browser --REST--> app/web.py (restaurants, menus, dish search, cart, orders, favourites, insights, profile, location, reorder, filters, groups) --> shop.py / rules.py
+    Browser --chat/SSE--> Genie agent --MCP--> MCP tools --> shop.py --> SQLite / Postgres
     Server --local--> web/images food photos
 
 | File | Job |
 |---|---|
 | app/rules.py | diet, allergen, opening, ETA, meal-window rules (pure functions) |
-| app/shop.py | search, cart, preview, order, tracking, location, reorder, meal picks, quick filters, favourites, ratings, insights, profile updates, group orders |
+| app/shop.py | search and search diagnostics, browse restaurants/menus/search, cart, preview, order, tracking, location, reorder, meal picks, quick filters, favourites, ratings, insights, profile updates, group orders |
 | app/server.py | 8 MCP tools, typed schemas, password signup/login endpoints (MCP contracts unchanged) |
 | app/agent.py | model loop and the confirmation gate |
 | app/llm.py | streaming OpenAI-compatible client with per-model 429 cooldowns, fallback chain and retry budget |
-| app/web.py, web/ | chat UI, cart, food cards, favourites, insights, profile editor, location button, filters, group panel with bill split, live tracking, order ratings |
+| app/web.py, web/ | browse food UI (city restaurants, menus, dish search) plus chat UI, cart, food cards, favourites, insights, profile editor, location button, filters, group panel with bill split, live tracking, order ratings |
 | app/db.py | SQLite locally / Postgres in production, schema and query API |
 | app/security.py | rate limits, size limit, security headers (strict CSP unchanged) |
 | app/images.py | dataset dish/cuisine image paths to local representative photos (placeholder fallback) |
@@ -194,15 +195,38 @@ helpers. `data/restaurants.json` and `data/dishes.json` are the source catalogue
   the filtered `get_menu` result includes `omitted_already_shown` and a note that those dishes
   are still on the menu (so the model never calls them missing). An empty search gets a note
   explaining that nothing matched for the profile and filters, and that budget should only be
-  blamed when `max_price` was actually passed. Restaurant-list requests
+  blamed when `max_price` was actually passed. The agent enriches that note with
+  `shop.explain_search`, which reports the concrete reason (for example "Veg Dum Biryani matches
+  but is skipped for your profile: contains your allergen: tree nut", or the cheapest price over
+  `max_price`) and lists up to four profile-safe alternatives; the prompt then requires the
+  model to state that reason, never offer the blocked dish and only offer dishes from that
+  note or a later safe search, and forbids invented dish names, restaurant IDs and passing the
+  profile budget as `max_price` unless the user asked for a price limit. Restaurant-list requests
   (including misspellings like "how many restuarants in chennai") return a fresh batch of
   restaurant cards plus `matched_restaurant_count` for the total number of matching open
   restaurants. No MCP tool schema or output changes.
+- **Deterministic browse view (no model in the core path):** the left side of the app has two
+  tabs. **🍽️ Browse food** is the default and is a normal food-ordering view built with DOM nodes
+  only (`web/app.js`): it loads `GET /api/restaurants` for the profile's city, shows every open
+  restaurant with its local cover photo, cuisine, rating and `safe_dish_count`, opens
+  `GET /api/restaurants/{restaurant_id}/menu` (safe dishes only, with `hidden_for_safety`), and
+  runs `GET /api/search?q=` for a typed dish or restaurant. `shop.browse_menu` and
+  `shop.browse_search` reuse `_blocked`, `search` and `_view`, so the browse UI can never show a
+  dish that MCP would hide for diet, allergen, city or closed status. Adding from a browse card
+  uses the existing cart endpoint and conflict dialog; checkout still runs in chat through the
+  preview and confirmation gate, so the order-safety contract is unchanged. When a browse
+  search is empty, `shop.explain_search` explains why and returns safe alternatives, which the
+  UI renders under the explanation. **🧞 Ask Genie** keeps the conversational agent as before.
+  Trade-off: browse results are capped (24 dishes) and not personalised beyond the profile
+  rules, and the browse UI intentionally has no "place order" button, so a user who wants to
+  check out switches to chat (or the review button does it automatically).
 - **Premium local-only design:** the login hero and app shell use a warm editorial design system
   (serif display headings, glass surfaces, local gradients and shadows) with light/dark themes,
   responsive layouts and a six-city showcase, all from `web/style.css` with no external assets,
   inline styles or inline scripts.
-- **Chat layout and app-style sidebar menu:** the chat card contains only the header,
+- **Chat layout and app-style sidebar menu:** the left column (`.main-col`) holds the
+  Browse/Ask Genie tabs; the browse card is shown by default and the chat card is hidden until
+  the user opens it. The chat card contains only the header,
   scrollable messages, composer and footer, so it fills the viewport height without being
   squeezed. To its right is an app-style account/profile header plus a card of collapsible
   `<details>` menu rows (cart, orders, favourites, group order, quick filters & picks, spending,

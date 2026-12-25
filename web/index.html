@@ -7,8 +7,8 @@
 <meta name="theme-color" content="#ff6b2c">
 <title>Twiggy Genie · AI food concierge</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css?v=7">
-<script src="/app.js?v=7" defer></script>
+<link rel="stylesheet" href="/style.css?v=8">
+<script src="/app.js?v=8" defer></script>
 </head>
 <body>
 <div id="toasts" class="toasts" aria-live="polite" aria-atomic="true"></div>
@@ -177,7 +177,31 @@
 
 <main id="app" hidden>
   <section class="workspace">
-    <section class="card chat-card" aria-label="Chat with Genie">
+    <div class="main-col">
+      <nav class="view-tabs" aria-label="Ordering views">
+        <button id="tabBrowse" class="view-tab is-active" type="button" aria-pressed="true">🍽️ Browse food</button>
+        <button id="tabChat" class="view-tab" type="button" aria-pressed="false">🧞 Ask Genie</button>
+      </nav>
+
+      <section class="card browse-card" id="browseView" aria-label="Browse restaurants and dishes">
+        <header class="browse-head">
+          <div class="browse-heading">
+            <p class="browse-eyebrow">Restaurants &amp; menus</p>
+            <h2 id="browseTitle">Restaurants near you</h2>
+            <p id="browseSub" class="browse-sub">Loading open restaurants…</p>
+          </div>
+          <button id="browseAskBtn" class="btn ghost small" type="button">🧞 Ask Genie instead</button>
+        </header>
+        <form id="browseSearchForm" class="browse-search" role="search">
+          <span class="browse-search-icon" aria-hidden="true">🔍</span>
+          <input id="browseSearch" type="search" placeholder="Search a dish or restaurant, e.g. dosa, biryani" maxlength="80" autocomplete="off" aria-label="Search dishes or restaurants">
+          <button id="browseSearchClear" class="icon-btn browse-clear" type="button" hidden aria-label="Clear search">✕</button>
+          <button id="browseSearchBtn" class="btn primary small" type="submit">Search</button>
+        </form>
+        <div id="browseBody" class="browse-body" aria-live="polite"></div>
+      </section>
+
+      <section class="card chat-card" id="chatView" hidden aria-label="Chat with Genie">
       <header class="chat-head">
         <div class="genie-avatar" aria-hidden="true">🧞</div>
         <div class="chat-id">
@@ -203,6 +227,7 @@
         <span class="muted tiny">Enter ↵ to send · orders need your “yes”</span>
       </div>
     </section>
+    </div>
 
     <aside class="sidebar" aria-label="Profile and app menu">
       <section class="card profile-card" aria-label="Your profile">
