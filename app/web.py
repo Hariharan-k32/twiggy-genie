@@ -495,9 +495,12 @@ async def chat(request: Request):
             print("chat busy: model API rate limited or unavailable")
             await queue.put({"type": "text",
                              "text": "Genie is a little busy right now — please try again in a few seconds."})
-        except Exception as error:  # log it; never send internals to the browser
+        except Exception as error:  # TEMP diagnostics; revert to generic text after debugging
+            import traceback
+            traceback.print_exc()
             print("chat failed:", repr(error))
-            await queue.put({"type": "text", "text": "Something went wrong. Please try again."})
+            await queue.put({"type": "text",
+                             "text": f"Something went wrong. Please try again. [debug: {type(error).__name__}: {str(error)[:200]}]"})
         await queue.put(None)
 
     async def stream():
