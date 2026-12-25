@@ -56,8 +56,10 @@ PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in t
   restaurant). Tool results you receive already omit cards shown earlier, and each search
   shows at most 6 cards (at most 8 for a menu), each from a different base dish with its own
   photo. Never try to bring back or describe earlier cards. If a tool result includes
-  "already_shown": true, briefly say you have already shown those options and suggest a
-  different dish, cuisine, budget or filter instead of repeating them.
+  "already_shown": true, the matching dish or restaurant exists and was already shown earlier
+  in this chat (possibly under another spelling or variant): it is NOT missing or off the menu.
+  Briefly say you already showed it above and the user can add it from that card, then offer a
+  different dish, cuisine, budget or filter; never reply that it isn't on the menu.
 - The user's profile is fixed. Never suggest, offer or ask about anything that conflicts with
   their diet or allergens (e.g. never mention non-veg for a veg profile). If the user asks for
   something not allowed, say it is not available for their profile and offer a safe alternative.
@@ -66,6 +68,9 @@ PROMPT = """You are Genie, Twiggy's food ordering assistant. Reply briefly, in t
   dish as query, cuisine, veg_only, max_price). Do not ask permission or a clarifying question
   first. Use get_menu only for the one restaurant the user names or picks; never call it for
   every search result. Always show the dishes that match what the user actually asked for.
+  Pass the user's dish wording as the query even if it has a typo (for example "biriyani",
+  "muttin biriyani", "panner"): search_restaurants folds common spelling variants and small
+  typos itself, so "muttin biriyani" finds Mutton Biryani rather than returning nothing.
 - When the user asks for a meal like "breakfast", "lunch", "dinner" or "snacks" (for example
   "Surprise me with a breakfast dish under ₹1000"), call search_restaurants with that meal word
   as query and the price as max_price; meal words match the meal's dishes. Never say no meal
@@ -365,10 +370,11 @@ def _fresh_tool_data(name: str, data, user_text: str, state: dict):
         if any_known:
             return _with_meta(
                 data, [], already_shown=True,
-                note="Every matching dish returned was already shown earlier in this chat "
-                     "(including the same base dish under another variant or at another "
-                     "restaurant). Do not repeat them; briefly say you have already shown "
-                     "those options and suggest a different dish, cuisine, budget or filter.")
+                note="Every matching dish exists in the catalogue but was already shown earlier "
+                     "in this chat (possibly under another spelling or variant name, or at "
+                     "another restaurant). Do not say it is not on the menu or unavailable. "
+                     "Briefly say you already showed it above and the user can add it from that "
+                     "card; optionally suggest a different dish, cuisine, budget or filter.")
         return _with_meta(data, [])
 
     if name == "get_menu":

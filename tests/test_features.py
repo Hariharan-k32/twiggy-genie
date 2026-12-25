@@ -155,6 +155,28 @@ def test_quick_filters_show_each_base_dish_once():
             assert len(images) == len(set(images)) == len(bases), keys
 
 
+def test_search_tolerates_common_dish_spelling_variants():
+    u = user(diet="nonveg", allergens=["shellfish"], city="Chennai", budget=500)
+    expected = {
+        "biriyani": "biryani", "briyani": "biryani", "veg biriyani": "veg dum biryani",
+        "muttin biriyani": "mutton biryani", "mutton biriyani": "mutton biryani",
+        "panner": "paneer", "chilly paneer": "chilli paneer", "idly sambar": "idli sambar",
+        "manchuriya": "veg manchurian", "parota": "aloo paratha",
+    }
+    for query, wanted in expected.items():
+        groups = shop.search(u, query=query, max_price=500, limit=50)
+        bases = {shop._dish_base(dish["name"]) for group in groups for dish in group["dishes"]}
+        assert any(wanted in base for base in bases), (query, wanted, sorted(bases))
+        if query in ("biriyani", "briyani"):
+            assert bases <= {"egg biryani", "hyderabadi chicken biryani", "mutton biryani",
+                             "paneer biryani", "veg dum biryani"}
+    # A dish that genuinely does not exist must not be fuzzy-matched to a different dish.
+    assert shop.search(u, query="chettinad biriyani", max_price=500, limit=50) == []
+    # Shellfish-allergic users still never see shellfish dishes, even via a typo.
+    assert shop.search(u, query="prawn masla", limit=50) == []
+    assert shop.search(u, query="crab masla", limit=50) == []
+
+
 def test_meal_word_search_returns_dishes_for_that_meal():
     u = user(diet="nonveg", allergens=[], city="Chennai")
     for meal in ("breakfast", "lunch", "snacks", "dinner"):

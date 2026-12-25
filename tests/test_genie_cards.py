@@ -157,6 +157,27 @@ def test_how_many_restaurants_request_returns_restaurant_cards_and_count():
         assert "matched_restaurant_count" in data["note"]
 
 
+def test_already_shown_note_says_dish_exists_not_missing():
+    user = auth.create_user({"diet": "nonveg", "allergens": ["shellfish"],
+                             "city": "Chennai", "budget": 500},
+                            email="typo-shown@example.com")
+    state = agent.new_session()
+    first = {"result": shop.search(user, query="mutton biriyani", max_price=500,
+                                   limit=agent.SEARCH_FETCH_LIMIT)}
+    shown = agent._fresh_tool_data("search_restaurants", first, "mutton biriyani", state)
+    event = agent.card_event("search_restaurants", shown, "mutton biriyani")
+    assert event and [card["name"] for card in event["dishes"]] == ["Mutton Biryani"]
+    # Asking again with another spelling finds the same dish, already shown, not "missing".
+    for text in ("muttin biriyani", "mutton biryani", "mutton biriyani"):
+        again = {"result": shop.search(user, query=text, max_price=500,
+                                       limit=agent.SEARCH_FETCH_LIMIT)}
+        filtered = agent._fresh_tool_data("search_restaurants", again, text, state)
+        assert filtered["already_shown"] is True and filtered["result"] == []
+        assert "Do not say it is not on the menu" in filtered["note"]
+        assert "already showed it above" in filtered["note"]
+        assert agent.card_event("search_restaurants", filtered, text) is None
+
+
 def test_filtered_menu_says_shown_dishes_are_still_on_the_menu():
     user = auth.create_user({"diet": "veg", "allergens": ["peanut"],
                              "city": "Bengaluru", "budget": 500},

@@ -1,6 +1,7 @@
 """Commerce logic. Every function takes user_id, so users only see their own data."""
 import hashlib
 import json
+import re
 import secrets
 import time
 
@@ -90,18 +91,66 @@ def _view(user, dish) -> dict:
     }
 
 
+# Common spellings and typos for dishes in the catalogue (the model passes user typos through).
+QUERY_ALIASES = {
+    "biriyani": "biryani", "biriyanis": "biryani", "briyani": "biryani", "briyanis": "biryani",
+    "parota": "paratha", "parotas": "paratha", "porotta": "paratha",
+    "samber": "sambar", "sambhar": "sambar", "channa": "chole", "chana": "chole",
+    "muttin": "mutton", "panner": "paneer", "chilly": "chilli",
+    "manchuriya": "manchurian",
+}
+
+
 def _search_needle(query: str) -> str:
     """A simple plural ("burgers", "dosas") should also match the singular dish name."""
     return (query[:-1] if len(query) > 3 and query.endswith("s")
             and not query.endswith("ss") else query)
 
 
+def _normalise_query(query: str) -> str:
+    """Lowercase/collapse spaces and fold known dish spelling variants."""
+    words = " ".join(str(query or "").strip().lower().split()).split()
+    return " ".join(QUERY_ALIASES.get(word, word) for word in words)
+
+
+def _within_edits(a: str, b: str, limit: int) -> bool:
+    """True when Levenshtein distance between short words is at most limit."""
+    if abs(len(a) - len(b)) > limit:
+        return False
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i] + [0] * len(b)
+        for j, cb in enumerate(b, 1):
+            current[j] = min(prev[j] + 1, current[j - 1] + 1,
+                             prev[j - 1] + (0 if ca == cb else 1))
+        prev = current
+    return prev[-1] <= limit
+
+
+def _token_matches(word: str, text_words: list[str], text: str) -> bool:
+    if word in text:
+        return True
+    for token in text_words:
+        if word == token:
+            return True
+        # Tolerate one typing slip on normal words and two on long words
+        # ("muttin" -> "mutton", "panner" -> "paneer", "hyderbadi" -> "hyderabadi").
+        if len(word) >= 4 and len(token) >= 4:
+            limit = 2 if max(len(word), len(token)) >= 8 else 1
+            if _within_edits(word, token, limit):
+                return True
+    return False
+
+
 def _search_match(query: str, needle: str, text: str) -> bool:
-    """Whole-phrase, singular or all-words match (so "veg biryani" finds Veg Dum Biryani)."""
+    """Whole-phrase, singular, all-words or small-typo match (so "veg biriyani" finds Veg Dum Biryani)."""
     if query in text or needle in text:
         return True
-    words = query.split()
-    return len(words) > 1 and all(_search_needle(word) in text for word in words)
+    words = [_search_needle(word) for word in query.split() if word]
+    if not words:
+        return False
+    text_words = re.findall(r"[a-z0-9]+", text)
+    return all(_token_matches(word, text_words, text) for word in words)
 
 
 def _dish_base(name: str) -> str:
@@ -133,7 +182,7 @@ def search(user_id: int, query: str = "", cuisine: str = "", veg_only: bool = Fa
            min_spice: int = 1, limit: int = 10) -> list[dict]:
     user = _user(user_id)
     found: dict[str, dict] = {}
-    query = " ".join(str(query or "").strip().lower().split())
+    query = _normalise_query(query)
     needle = _search_needle(query)
     meal = _search_meal(query)
     dish_hits, name_hits = [], []
