@@ -499,8 +499,13 @@ async def chat(request: Request):
             import traceback
             traceback.print_exc()
             print("chat failed:", repr(error))
+            def flat(err, depth=0):
+                inner = getattr(err, "exceptions", None)
+                if inner and depth < 3:
+                    return " | ".join(flat(e, depth + 1) for e in inner)
+                return f"{type(err).__name__}: {str(err)[:160]}"
             await queue.put({"type": "text",
-                             "text": f"Something went wrong. Please try again. [debug: {type(error).__name__}: {str(error)[:200]}]"})
+                             "text": f"Something went wrong. Please try again. [debug: {flat(error)}]"})
         await queue.put(None)
 
     async def stream():
