@@ -61,7 +61,7 @@ jobs:
           if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             # A push starts this bootstrap path: hand over to a workflow_dispatch
             # run right away instead of pinging for hours itself.
-            code="$(dispatch_next 2)"
+            code="$(dispatch_next 106)"
             echo "Bootstrap handover dispatch: HTTP ${code:-error}"
             if [ "$code" = "204" ]; then
               echo "Handed over to a workflow_dispatch run; stopping this bootstrap run."
