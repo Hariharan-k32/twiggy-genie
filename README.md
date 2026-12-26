@@ -42,10 +42,11 @@ or question has to be set up in advance.
 `render.yaml` runs the app on Render's free plan, which sleeps the instance after about 15
 minutes without traffic; the first visit afterwards can show a 502 for 20-60 seconds while it
 boots. `.github/workflows/keep-alive.yml` runs on GitHub Actions (free for public repositories)
-every 5 minutes and pings `https://twiggy-genie-k32.onrender.com/healthz` every 3 minutes for
-about 18 minutes per run, so the link stays warm. Runs overlap, so a delayed or skipped schedule
-does not let the instance sleep. You can start a run by hand from the repository's **Actions**
-tab (`Keep alive` -> `Run workflow`). After the evaluation window, delete the workflow file or
+and pings `https://twiggy-genie-k32.onrender.com/healthz` every 3 minutes. Each run stays alive
+for about 5h45m, and the workflow is scheduled every 30 minutes with a `keep-alive` concurrency
+group that cancels the older run when a new one starts, so delayed or skipped schedules never
+leave the app unwatched. You can start a run by hand from the repository's **Actions** tab
+(`Keep alive` -> `Run workflow`). After the evaluation window, delete the workflow file or
 disable the workflow in the Actions tab to let the free instance sleep again. If Actions is
 unavailable, a free uptime monitor such as UptimeRobot checking the same `/healthz` URL every
 5 minutes works too; upgrading the Render service off the free plan removes sleeping entirely.

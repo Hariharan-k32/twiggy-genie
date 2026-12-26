@@ -2,13 +2,15 @@ name: Keep alive
 
 # Render's free plan puts the web service to sleep after about 15 minutes without
 # traffic, and the first visit afterwards can show a 502 while the instance boots.
-# This schedule pings /healthz so the public link stays warm (needed through
-# 4 January 2027). Delete this file or disable the workflow afterwards to let
-# the free instance sleep again.
+# This workflow pings /healthz every 3 minutes so the public link stays warm
+# (needed through 4 January 2027). Delete this file or disable the workflow
+# afterwards to let the free instance sleep again.
 on:
   schedule:
-    # GitHub Actions cron uses UTC and accepts intervals of 5 minutes or more.
-    - cron: "*/5 * * * *"
+    # GitHub Actions cron uses UTC and can be delayed at busy times. Each run stays
+    # alive for ~5h45m, so the 30-minute schedule only needs to replace the running
+    # ping loop now and then rather than keep the app warm on its own.
+    - cron: "*/30 * * * *"
   push:
     paths:
       - ".github/workflows/keep-alive.yml"
@@ -16,16 +18,22 @@ on:
 
 permissions: {}
 
+# One ping loop at a time: when a new scheduled run starts, it cancels the older
+# one and immediately takes over pinging.
+concurrency:
+  group: keep-alive
+  cancel-in-progress: true
+
 jobs:
   keep-alive:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 355
     steps:
-      - name: Ping the app every 3 minutes for about 18 minutes
+      - name: Ping the app every 3 minutes for up to 5h45m
         run: |
           url="https://twiggy-genie-k32.onrender.com/healthz"
           ok=0
-          for i in 1 2 3 4 5 6 7; do
+          for i in $(seq 1 115); do
             code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --location --max-time 90 --retry 3 --retry-delay 10 --retry-all-errors "$url" || true)"
             echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ping $i: HTTP ${code:-error}"
             if [ "$code" = "200" ]; then
@@ -36,7 +44,7 @@ jobs:
               echo "First ping failed; stopping this run."
               exit 1
             fi
-            if [ "$i" -lt 7 ]; then sleep 180; fi
+            if [ "$i" -lt 115 ]; then sleep 180; fi
           done
           if [ "$ok" != "1" ]; then
             echo "No successful ping in this run."
