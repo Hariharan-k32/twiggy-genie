@@ -1,0 +1,44 @@
+name: Keep alive
+
+# Render's free plan puts the web service to sleep after about 15 minutes without
+# traffic, and the first visit afterwards can show a 502 while the instance boots.
+# This schedule pings /healthz so the public link stays warm (needed through
+# 4 January 2027). Delete this file or disable the workflow afterwards to let
+# the free instance sleep again.
+on:
+  schedule:
+    # GitHub Actions cron uses UTC and accepts intervals of 5 minutes or more.
+    - cron: "*/5 * * * *"
+  push:
+    paths:
+      - ".github/workflows/keep-alive.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  keep-alive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Ping the app every 3 minutes for about 18 minutes
+        run: |
+          url="https://twiggy-genie-k32.onrender.com/healthz"
+          ok=0
+          for i in 1 2 3 4 5 6 7; do
+            code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --location --max-time 90 --retry 3 --retry-delay 10 --retry-all-errors "$url" || true)"
+            echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ping $i: HTTP ${code:-error}"
+            if [ "$code" = "200" ]; then
+              ok=1
+            elif [ "$i" = "1" ]; then
+              # Fail fast if the runner cannot reach the app at all (wrong URL, DNS,
+              # TLS or a persistent outage) instead of sleeping for nothing.
+              echo "First ping failed; stopping this run."
+              exit 1
+            fi
+            if [ "$i" -lt 7 ]; then sleep 180; fi
+          done
+          if [ "$ok" != "1" ]; then
+            echo "No successful ping in this run."
+            exit 1
+          fi

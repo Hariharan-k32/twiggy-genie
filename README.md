@@ -37,6 +37,19 @@ log-in page emails a 6-digit single-use reset code when an email provider above 
 without one it verifies the city and delivery address already saved at signup, so no recovery PIN
 or question has to be set up in advance.
 
+## Keep the live link awake (through 4 Jan 2027)
+
+`render.yaml` runs the app on Render's free plan, which sleeps the instance after about 15
+minutes without traffic; the first visit afterwards can show a 502 for 20-60 seconds while it
+boots. `.github/workflows/keep-alive.yml` runs on GitHub Actions (free for public repositories)
+every 5 minutes and pings `https://twiggy-genie-k32.onrender.com/healthz` every 3 minutes for
+about 18 minutes per run, so the link stays warm. Runs overlap, so a delayed or skipped schedule
+does not let the instance sleep. You can start a run by hand from the repository's **Actions**
+tab (`Keep alive` -> `Run workflow`). After the evaluation window, delete the workflow file or
+disable the workflow in the Actions tab to let the free instance sleep again. If Actions is
+unavailable, a free uptime monitor such as UptimeRobot checking the same `/healthz` URL every
+5 minutes works too; upgrading the Render service off the free plan removes sleeping entirely.
+
 ## Test token
     curl -X POST $BASE_URL/api/eval/token -H 'Content-Type: application/json' \
       -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
