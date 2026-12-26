@@ -2,9 +2,9 @@ name: Keep alive
 
 # Render's free plan puts the web service to sleep after about 15 minutes without
 # traffic, and the first visit afterwards can show a 502 while the instance boots.
-# This workflow pings /healthz every 3 minutes so the public link stays warm
-# (needed through 4 January 2027). Delete this file or disable the workflow
-# afterwards to let the free instance sleep again.
+# This workflow pings /healthz every 3 minutes so the public link stays warm.
+# It needs no manual action and keeps running until this file or the workflow is
+# disabled (needed through 31 January 2027).
 on:
   schedule:
     # Extra safety net. GitHub Actions cron uses UTC and can be delayed or skipped
@@ -14,6 +14,11 @@ on:
     paths:
       - ".github/workflows/keep-alive.yml"
   workflow_dispatch:
+    inputs:
+      handover_after:
+        description: "Ping iteration that queues the next run (106 = about 5h15m)"
+        required: false
+        default: "106"
 
 permissions:
   # Lets the run queue its successor with the built-in token (workflow_dispatch).
@@ -33,27 +38,30 @@ jobs:
       - name: Ping the app every 3 minutes and hand over to a fresh run near the end
         env:
           GH_TOKEN: ${{ github.token }}
+          HANDOVER_AFTER: ${{ github.event.inputs.handover_after }}
         run: |
           url="https://twiggy-genie-k32.onrender.com/healthz"
           repo="${GITHUB_REPOSITORY}"
+          handover_after="${HANDOVER_AFTER:-106}"
 
           dispatch_next() {
             # Queue the next Keep alive run through the GitHub API. Calls made with
             # the workflow token are allowed to start a workflow_dispatch run, so
             # keeping the app awake does not depend on cron ticks actually firing.
+            local next_handover="${1:-106}"
             curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
               --max-time 30 --retry 2 --retry-delay 5 -X POST \
               -H "Accept: application/vnd.github+json" \
               -H "Authorization: Bearer ${GH_TOKEN}" \
               -H "X-GitHub-Api-Version: 2022-11-28" \
               "https://api.github.com/repos/${repo}/actions/workflows/keep-alive.yml/dispatches" \
-              -d '{"ref":"main"}' || true
+              -d "{\"ref\":\"main\",\"inputs\":{\"handover_after\":\"${next_handover}\"}}"
           }
 
           if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             # A push starts this bootstrap path: hand over to a workflow_dispatch
             # run right away instead of pinging for hours itself.
-            code="$(dispatch_next)"
+            code="$(dispatch_next 2)"
             echo "Bootstrap handover dispatch: HTTP ${code:-error}"
             if [ "$code" = "204" ]; then
               echo "Handed over to a workflow_dispatch run; stopping this bootstrap run."
@@ -77,8 +85,8 @@ jobs:
             fi
             # After ~5h15m queue the next run; it cancels this one and takes over.
             # If the dispatch call fails, try again on the following iterations.
-            if [ "$i" -ge 106 ] && [ "$handed_over" = "0" ]; then
-              code="$(dispatch_next)"
+            if [ "$i" -ge "$handover_after" ] && [ "$handed_over" = "0" ]; then
+              code="$(dispatch_next 106)"
               echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) handover dispatch: HTTP ${code:-error}"
               if [ "$code" = "204" ]; then handed_over=1; fi
             fi

@@ -37,7 +37,7 @@ log-in page emails a 6-digit single-use reset code when an email provider above 
 without one it verifies the city and delivery address already saved at signup, so no recovery PIN
 or question has to be set up in advance.
 
-## Keep the live link awake (through 4 Jan 2027)
+## Keep the live link awake (through 31 Jan 2027, no manual action)
 
 `render.yaml` runs the app on Render's free plan, which sleeps the instance after about 15
 minutes without traffic; the first visit afterwards can show a 502 for 20-60 seconds while it
@@ -46,12 +46,16 @@ and pings `https://twiggy-genie-k32.onrender.com/healthz` every 3 minutes. Each 
 for about 5h45m; after ~5h15m it queues its own successor with the GitHub API (`workflow_dispatch`
 using the workflow's `actions: write` token), and the `keep-alive` concurrency group makes the
 successor cancel the old run and take over immediately. The 30-minute `schedule` is only an extra
-safety net, so delayed or skipped cron ticks cannot leave the app unwatched. You can start a run
-by hand from the repository's **Actions** tab (`Keep alive` -> `Run workflow`). After the
-evaluation window, delete the workflow file or disable the workflow in the Actions tab to let
-the free instance sleep again. If Actions is unavailable, a free uptime monitor such as
-UptimeRobot checking the same `/healthz` URL every 5 minutes works too; upgrading the Render
-service off the free plan removes sleeping entirely.
+safety net, so delayed or skipped cron ticks cannot leave the app unwatched. It keeps renewing
+itself day and night with no manual action for as long as the repository stays public and
+Actions stays enabled. You can also start a run by hand from the repository's **Actions** tab
+(`Keep alive` -> `Run workflow`). To stop keeping the instance warm later, delete the workflow
+file or disable the workflow in the Actions tab and the free instance sleeps again after ~15
+minutes. If Actions is ever unavailable, a free uptime monitor such as UptimeRobot checking the
+same `/healthz` URL every 5 minutes works too; upgrading the Render service off the free plan
+removes sleeping entirely. Note Render's free plan includes 750 instance-hours per month per
+workspace: one always-on service uses 744 hours in a 31-day month, so keep this Render workspace
+to this single free service through January.
 
 ## Test token
     curl -X POST $BASE_URL/api/eval/token -H 'Content-Type: application/json' \
