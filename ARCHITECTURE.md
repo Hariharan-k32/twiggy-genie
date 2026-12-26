@@ -153,7 +153,9 @@ helpers. `data/restaurants.json` and `data/dishes.json` are the source catalogue
   instead of retrying the exhausted one; transient 429/5xx/timeouts retry within
   `LLM_RETRY_BUDGET` (10s), then raise `ModelBusy`. `app/web.py` turns `ModelBusy` into a
   short "Genie is a little busy" chat message (the generic "Something went wrong" is only
-  for unexpected errors), and `app/agent.py` rolls back a failed turn's user message,
+  for unexpected errors), including when the real MCP/anyio session wraps it in an
+  `ExceptionGroup`; the route unwraps nested groups before deciding, and logs the traceback
+  for genuine failures. `app/agent.py` rolls back a failed turn's user message,
   budget change and pending confirmation so the user can simply retry. Chat history sent to
   the model is capped (last 10 messages, 600 chars each) to keep requests small. The prompt
   also forbids offering anything outside the fixed diet/allergen profile and tells the model

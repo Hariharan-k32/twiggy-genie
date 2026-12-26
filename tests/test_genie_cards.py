@@ -727,6 +727,18 @@ def test_chat_endpoint_reports_busy_without_generic_error(monkeypatch):
     assert "busy" in response.text.lower()
     assert "Something went wrong" not in response.text
 
+    async def wrapped_busy(*args, **kwargs):
+        # The real run_turn talks to MCP through anyio task groups, which wrap a ModelBusy
+        # escaping the session in an ExceptionGroup; the route must still show the busy notice.
+        raise ExceptionGroup("unhandled errors in a TaskGroup",
+                             [ExceptionGroup("inner", [agent.llm.ModelBusy("rate limited")])])
+
+    monkeypatch.setattr(agent, "run_turn", wrapped_busy)
+    response = client.post("/api/chat", headers=headers, json={"message": "hi"})
+    assert response.status_code == 200
+    assert "busy" in response.text.lower()
+    assert "Something went wrong" not in response.text
+
     async def broken(*args, **kwargs):
         raise RuntimeError("secret internal detail")
 

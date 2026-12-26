@@ -2,6 +2,7 @@
 import asyncio
 import json
 import re
+import traceback
 from pathlib import Path
 
 from starlette.requests import Request
@@ -40,6 +41,14 @@ async def health(request: Request):
 
 def sse(event: dict) -> str:
     return f"data: {json.dumps(event)}\n\n"
+
+
+def _has_model_busy(error: BaseException) -> bool:
+    """True when ModelBusy is buried inside anyio/ExceptionGroup wrappers."""
+    if isinstance(error, ModelBusy):
+        return True
+    inner = getattr(error, "exceptions", None)
+    return bool(inner) and any(_has_model_busy(child) for child in inner)
 
 
 async def static(request: Request):
@@ -495,17 +504,17 @@ async def chat(request: Request):
             print("chat busy: model API rate limited or unavailable")
             await queue.put({"type": "text",
                              "text": "Genie is a little busy right now — please try again in a few seconds."})
-        except Exception as error:  # TEMP diagnostics; revert to generic text after debugging
-            import traceback
-            traceback.print_exc()
-            print("chat failed:", repr(error))
-            def flat(err, depth=0):
-                inner = getattr(err, "exceptions", None)
-                if inner and depth < 3:
-                    return " | ".join(flat(e, depth + 1) for e in inner)
-                return f"{type(err).__name__}: {str(err)[:160]}"
-            await queue.put({"type": "text",
-                             "text": f"Something went wrong. Please try again. [debug: {flat(error)}]"})
+        except Exception as error:
+            if _has_model_busy(error):
+                # anyio task groups (used by the MCP client session) wrap errors in an
+                # ExceptionGroup; a nested rate-limit must still show the busy notice.
+                print("chat busy: model API rate limited or unavailable")
+                await queue.put({"type": "text",
+                                 "text": "Genie is a little busy right now — please try again in a few seconds."})
+            else:  # log it; never send internals to the browser
+                traceback.print_exc()
+                print("chat failed:", repr(error))
+                await queue.put({"type": "text", "text": "Something went wrong. Please try again."})
         await queue.put(None)
 
     async def stream():
