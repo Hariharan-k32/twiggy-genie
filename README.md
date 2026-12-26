@@ -43,13 +43,15 @@ or question has to be set up in advance.
 minutes without traffic; the first visit afterwards can show a 502 for 20-60 seconds while it
 boots. `.github/workflows/keep-alive.yml` runs on GitHub Actions (free for public repositories)
 and pings `https://twiggy-genie-k32.onrender.com/healthz` every 3 minutes. Each run stays alive
-for about 5h45m, and the workflow is scheduled every 30 minutes with a `keep-alive` concurrency
-group that cancels the older run when a new one starts, so delayed or skipped schedules never
-leave the app unwatched. You can start a run by hand from the repository's **Actions** tab
-(`Keep alive` -> `Run workflow`). After the evaluation window, delete the workflow file or
-disable the workflow in the Actions tab to let the free instance sleep again. If Actions is
-unavailable, a free uptime monitor such as UptimeRobot checking the same `/healthz` URL every
-5 minutes works too; upgrading the Render service off the free plan removes sleeping entirely.
+for about 5h45m; after ~5h15m it queues its own successor with the GitHub API (`workflow_dispatch`
+using the workflow's `actions: write` token), and the `keep-alive` concurrency group makes the
+successor cancel the old run and take over immediately. The 30-minute `schedule` is only an extra
+safety net, so delayed or skipped cron ticks cannot leave the app unwatched. You can start a run
+by hand from the repository's **Actions** tab (`Keep alive` -> `Run workflow`). After the
+evaluation window, delete the workflow file or disable the workflow in the Actions tab to let
+the free instance sleep again. If Actions is unavailable, a free uptime monitor such as
+UptimeRobot checking the same `/healthz` URL every 5 minutes works too; upgrading the Render
+service off the free plan removes sleeping entirely.
 
 ## Test token
     curl -X POST $BASE_URL/api/eval/token -H 'Content-Type: application/json' \

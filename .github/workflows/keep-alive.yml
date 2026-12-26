@@ -7,19 +7,20 @@ name: Keep alive
 # afterwards to let the free instance sleep again.
 on:
   schedule:
-    # GitHub Actions cron uses UTC and can be delayed at busy times. Each run stays
-    # alive for ~5h45m, so the 30-minute schedule only needs to replace the running
-    # ping loop now and then rather than keep the app warm on its own.
+    # Extra safety net. GitHub Actions cron uses UTC and can be delayed or skipped
+    # at busy times, so the ping loop below hands over to a fresh run itself.
     - cron: "*/30 * * * *"
   push:
     paths:
       - ".github/workflows/keep-alive.yml"
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  # Lets the run queue its successor with the built-in token (workflow_dispatch).
+  actions: write
 
-# One ping loop at a time: when a new scheduled run starts, it cancels the older
-# one and immediately takes over pinging.
+# One ping loop at a time: when a new run starts, it cancels the older one and
+# immediately takes over pinging.
 concurrency:
   group: keep-alive
   cancel-in-progress: true
@@ -29,10 +30,40 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
-      - name: Ping the app every 3 minutes for up to 5h45m
+      - name: Ping the app every 3 minutes and hand over to a fresh run near the end
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           url="https://twiggy-genie-k32.onrender.com/healthz"
+          repo="${GITHUB_REPOSITORY}"
+
+          dispatch_next() {
+            # Queue the next Keep alive run through the GitHub API. Calls made with
+            # the workflow token are allowed to start a workflow_dispatch run, so
+            # keeping the app awake does not depend on cron ticks actually firing.
+            curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              --max-time 30 --retry 2 --retry-delay 5 -X POST \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${repo}/actions/workflows/keep-alive.yml/dispatches" \
+              -d '{"ref":"main"}' || true
+          }
+
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            # A push starts this bootstrap path: hand over to a workflow_dispatch
+            # run right away instead of pinging for hours itself.
+            code="$(dispatch_next)"
+            echo "Bootstrap handover dispatch: HTTP ${code:-error}"
+            if [ "$code" = "204" ]; then
+              echo "Handed over to a workflow_dispatch run; stopping this bootstrap run."
+              exit 0
+            fi
+            echo "Handover failed; this run will keep pinging instead."
+          fi
+
           ok=0
+          handed_over=0
           for i in $(seq 1 115); do
             code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' --location --max-time 90 --retry 3 --retry-delay 10 --retry-all-errors "$url" || true)"
             echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ping $i: HTTP ${code:-error}"
@@ -43,6 +74,13 @@ jobs:
               # TLS or a persistent outage) instead of sleeping for nothing.
               echo "First ping failed; stopping this run."
               exit 1
+            fi
+            # After ~5h15m queue the next run; it cancels this one and takes over.
+            # If the dispatch call fails, try again on the following iterations.
+            if [ "$i" -ge 106 ] && [ "$handed_over" = "0" ]; then
+              code="$(dispatch_next)"
+              echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) handover dispatch: HTTP ${code:-error}"
+              if [ "$code" = "204" ]; then handed_over=1; fi
             fi
             if [ "$i" -lt 115 ]; then sleep 180; fi
           done
