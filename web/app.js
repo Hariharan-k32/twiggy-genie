@@ -2,8 +2,7 @@
 (function initTheme() {
   try {
     const saved = localStorage.getItem("twiggy-theme");
-    const dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    document.documentElement.dataset.theme = saved === "dark" ? "dark" : "light";
   } catch (_) {
     document.documentElement.dataset.theme = "light";
   }
@@ -148,6 +147,63 @@ async function readEvents(response, onEvent) {
   if (tail.startsWith("data:")) {
     try { onEvent(JSON.parse(tail.slice(5).trim())); } catch (_) { /* ignore */ }
   }
+}
+
+// ---------- storefront helpers ----------
+function updateCityLabels(city) {
+  const name = String(city || "").trim();
+  if (!name) return;
+  const headerCity = $("headerCity");
+  if (headerCity) headerCity.textContent = name;
+  const heroCity = $("heroCity");
+  if (heroCity) heroCity.textContent = `${name}?`;
+}
+
+function updateCartNavCount(count) {
+  const badge = $("cartNavCount");
+  if (!badge) return;
+  badge.hidden = !count;
+  badge.textContent = String(count || 0);
+}
+
+function injectStructuredData() {
+  try {
+    if (document.querySelector('script[data-seo="ld"]')) return;
+    const base = `${window.location.origin}/`;
+    const data = {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "WebSite", "@id": `${base}#website`, "url": base,
+          "name": "Twiggy Genie", "inLanguage": "en-IN",
+          "description": "Diet-safe food ordering with an AI food concierge: browse open restaurants, search dishes filtered for your diet and allergens, and order in six Indian cities.",
+        },
+        {
+          "@type": "Organization", "@id": `${base}#organization`, "name": "Twiggy Genie",
+          "url": base, "logo": `${base}favicon.svg`,
+        },
+        {
+          "@type": "WebApplication", "name": "Twiggy Genie", "url": base,
+          "applicationCategory": "FoodApplication", "operatingSystem": "Web",
+          "browserRequirements": "Requires JavaScript",
+          "areaServed": ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"],
+          "featureList": [
+            "Browse open restaurants and menus filtered for your diet and allergens",
+            "Search dishes without waiting for a model",
+            "Ask Genie for safe picks and build a cart",
+            "Group orders with bill split",
+            "Live order tracking and order history",
+          ],
+          "offers": {"@type": "Offer", "price": "0", "priceCurrency": "INR"},
+        },
+      ],
+    };
+    const node = document.createElement("script");
+    node.type = "application/ld+json";
+    node.dataset.seo = "ld";
+    node.textContent = JSON.stringify(data);
+    document.head.append(node);
+  } catch (_) { /* structured data is optional */ }
 }
 
 // ---------- theme ----------
@@ -520,6 +576,7 @@ function bindAuth() {
 function showAuth() {
   closeProfileEdit();
   setAuthMode("login");
+  document.body.classList.add("auth-mode");
   $("app").hidden = true;
   $("authView").hidden = false;
   $("userChip").hidden = true;
@@ -559,6 +616,7 @@ async function show() {
     const favData = favResponse.ok ? await favResponse.json() : { favorites: [] };
     const insightsData = insightsResponse.ok ? await insightsResponse.json() : null;
 
+    document.body.classList.remove("auth-mode");
     $("authView").hidden = true;
     $("app").hidden = false;
     $("userChip").hidden = false;
@@ -597,6 +655,7 @@ function renderProfile(p) {
     tags.append(el("span", "tag tag-safe", "✓ No allergens set"));
   }
   $("userChip").textContent = `${p.city} · ${DIET_LABELS[p.diet] || p.diet}`;
+  updateCityLabels(p.city);
 }
 
 // ---------- profile editing ----------
@@ -1060,6 +1119,9 @@ function bindFilters() {
 // ---------- browse: real restaurant & menu view (works without the model) ----------
 let currentView = "browse";
 let browseState = { mode: "restaurants", restaurantId: null, query: "", initialized: false };
+let browseSort = "recommended";
+let browseTopOnly = false;
+let browseRestaurantsCache = null;
 
 function setView(view) {
   currentView = view === "chat" ? "chat" : "browse";
@@ -1103,13 +1165,22 @@ function browseDishGrid(dishes) {
 function browseRestaurantCard(restaurant) {
   const count = Number(restaurant.safe_dish_count || 0);
   const card = el("article", "food-card restaurant-card browse-restaurant-card" + (count ? "" : " is-empty"));
-  card.append(createFoodPhoto(restaurant));
+  const photo = createFoodPhoto(restaurant);
+  if (count) {
+    const price = Number(restaurant.min_price || 0);
+    photo.append(el("span", "rest-offer", price ? `Items from ₹${price}` : "Safe menu"));
+  }
+  card.append(photo);
   const body = el("div", "food-body");
   body.append(el("h4", "food-name", restaurant.name || "Restaurant"));
+  const stats = el("div", "rest-stats");
+  stats.append(el("span", "rest-rating", `★ ${Number(restaurant.rating || 0).toFixed(1)}`));
+  if (count && restaurant.eta_minutes) stats.append(el("span", "rest-eta", `From ${restaurant.eta_minutes} min`));
+  if (!count) stats.append(el("span", "rest-eta is-empty", "No safe dishes"));
+  body.append(stats);
   const sub = [restaurant.cuisine, restaurant.city].filter(Boolean).join(" · ");
   if (sub) body.append(el("p", "food-restaurant", sub));
   const meta = el("div", "food-meta");
-  meta.append(el("span", "restaurant-rating", `⭐ ${restaurant.rating}`));
   meta.append(el("span", count ? "browse-count" : "browse-count is-empty",
     count ? `${count} dish${count === 1 ? "" : "es"} fit your profile` : "No dishes fit your profile"));
   body.append(meta);
@@ -1123,12 +1194,46 @@ function browseRestaurantCard(restaurant) {
   return card;
 }
 
+function renderBrowseRestaurantList() {
+  const body = $("browseBody");
+  if (!browseRestaurantsCache) return;
+  const { restaurants, city, withSafe } = browseRestaurantsCache;
+  body.textContent = "";
+  let list = restaurants.slice();
+  if (browseTopOnly) list = list.filter((r) => Number(r.rating || 0) >= 4.5);
+  if (browseSort === "rating") {
+    list.sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0) || String(a.name).localeCompare(String(b.name)));
+  } else if (browseSort === "name") {
+    list.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }
+  if (!list.length) {
+    body.append(browseNotice(browseTopOnly
+      ? "No open restaurants rated 4.5 or above match right now. Turn off “4.5+ only” to see all open restaurants."
+      : "No open restaurants in your city right now. Try again a little later."));
+    return;
+  }
+  browseHeading(`Top restaurants in ${city}`,
+    `${restaurants.length} open restaurants · ${withSafe} with dishes that fit your diet and allergens`);
+  const grid = el("div", "food-grid browse-grid restaurant-grid");
+  list.forEach((r) => grid.append(browseRestaurantCard(r)));
+  body.append(grid);
+  if (browseTopOnly) {
+    body.append(el("p", "muted tiny browse-filter-note",
+      `Showing ${list.length} of ${restaurants.length} open restaurants rated 4.5 or higher.`));
+  }
+  body.append(el("p", "muted tiny browse-foot",
+    "Every menu is filtered for your profile: dishes with your allergens or outside your diet are never shown. Images are representative."));
+}
+
 async function loadBrowseRestaurants() {
   browseState = { ...browseState, mode: "restaurants", restaurantId: null, query: "" };
+  browseRestaurantsCache = null;
+  if ($("browseTools")) $("browseTools").hidden = false;
+  document.querySelectorAll("#categoryRail .choice").forEach((choice) => choice.classList.remove("is-active"));
   $("browseSearch").value = "";
   $("browseSearchClear").hidden = true;
   const body = $("browseBody");
-  browseHeading("Restaurants near you", "Loading open restaurants…");
+  browseHeading("Top restaurants near you", "Loading open restaurants…");
   body.textContent = "";
   body.append(el("p", "browse-loading", "Loading open restaurants and menus…"));
   try {
@@ -1144,17 +1249,9 @@ async function loadBrowseRestaurants() {
     const restaurants = Array.isArray(data.restaurants) ? data.restaurants : [];
     const city = data.city || (profile && profile.city) || "your city";
     const withSafe = restaurants.filter((r) => Number(r.safe_dish_count || 0) > 0).length;
-    browseHeading(`Restaurants in ${city}`,
-      `${restaurants.length} open restaurants · ${withSafe} with dishes that fit your diet and allergens`);
-    if (!restaurants.length) {
-      body.append(browseNotice("No open restaurants in your city right now. Try again a little later."));
-      return;
-    }
-    const grid = el("div", "food-grid browse-grid restaurant-grid");
-    restaurants.forEach((r) => grid.append(browseRestaurantCard(r)));
-    body.append(grid);
-    body.append(el("p", "muted tiny browse-foot",
-      "Every menu is filtered for your profile: dishes with your allergens or outside your diet are never shown. Images are representative."));
+    updateCityLabels(city);
+    browseRestaurantsCache = { restaurants, city, withSafe };
+    renderBrowseRestaurantList();
   } catch (_) {
     body.textContent = "";
     browseHeading("Restaurants", "");
@@ -1164,6 +1261,9 @@ async function loadBrowseRestaurants() {
 
 async function openBrowseMenu(restaurantId) {
   browseState = { ...browseState, mode: "menu", restaurantId, query: "" };
+  browseRestaurantsCache = null;
+  if ($("browseTools")) $("browseTools").hidden = true;
+  document.querySelectorAll("#categoryRail .choice").forEach((choice) => choice.classList.remove("is-active"));
   $("browseSearch").value = "";
   $("browseSearchClear").hidden = true;
   const body = $("browseBody");
@@ -1213,6 +1313,11 @@ async function runBrowseSearch(rawQuery) {
   const query = String(rawQuery || "").trim();
   if (!query) { await loadBrowseRestaurants(); return; }
   browseState = { ...browseState, mode: "search", restaurantId: null, query };
+  browseRestaurantsCache = null;
+  if ($("browseTools")) $("browseTools").hidden = true;
+  document.querySelectorAll("#categoryRail .choice").forEach((choice) => {
+    choice.classList.toggle("is-active", choice.dataset.query === query);
+  });
   $("browseSearch").value = query;
   $("browseSearchClear").hidden = false;
   const body = $("browseBody");
@@ -1287,9 +1392,65 @@ function bindBrowse() {
   $("browseSearchClear").addEventListener("click", () => {
     $("browseSearch").value = "";
     $("browseSearchClear").hidden = true;
+    document.querySelectorAll("#categoryRail .choice").forEach((choice) => choice.classList.remove("is-active"));
     loadBrowseRestaurants();
     $("browseSearch").focus();
   });
+  const rail = $("categoryRail");
+  if (rail) {
+    rail.addEventListener("click", (event) => {
+      const choice = event.target.closest(".choice");
+      if (!choice || !choice.dataset.query) return;
+      rail.querySelectorAll(".choice").forEach((other) => other.classList.toggle("is-active", other === choice));
+      setView("browse");
+      runBrowseSearch(choice.dataset.query);
+      const card = $("browseView");
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+  const tools = $("browseTools");
+  if (tools) {
+    tools.addEventListener("click", (event) => {
+      const sortBtn = event.target.closest("[data-sort]");
+      if (sortBtn) {
+        browseSort = sortBtn.dataset.sort || "recommended";
+        tools.querySelectorAll("[data-sort]").forEach((btn) => {
+          const on = btn === sortBtn;
+          btn.classList.toggle("is-active", on);
+          btn.setAttribute("aria-pressed", String(on));
+        });
+        if (browseRestaurantsCache) renderBrowseRestaurantList();
+        return;
+      }
+      const filterBtn = event.target.closest("[data-filter]");
+      if (filterBtn) {
+        browseTopOnly = !browseTopOnly;
+        filterBtn.classList.toggle("is-active", browseTopOnly);
+        filterBtn.setAttribute("aria-pressed", String(browseTopOnly));
+        if (browseRestaurantsCache) renderBrowseRestaurantList();
+      }
+    });
+  }
+}
+
+function bindStoreNav() {
+  const on = (id, handler) => { const node = $(id); if (node) node.addEventListener("click", handler); };
+  const openMenu = (id) => {
+    setView("browse");
+    openSidebarMenu(id);
+    const menu = $(id);
+    if (menu) menu.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+  on("navSearch", () => {
+    setView("browse");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    if ($("browseSearch")) $("browseSearch").focus();
+  });
+  on("navGroup", () => openMenu("menuGroup"));
+  on("navSaved", () => openMenu("menuFavorites"));
+  on("navOrders", () => openMenu("menuOrders"));
+  on("navCart", () => openMenu("menuCart"));
+  on("headerLocation", () => openMenu("menuLocation"));
 }
 
 // ---------- cart ----------
@@ -1300,6 +1461,7 @@ function showCart(cart) {
   const count = items.reduce((sum, i) => sum + i.quantity, 0);
   $("cartCount").hidden = false;
   $("cartCount").textContent = count ? `${count} item${count > 1 ? "s" : ""}` : "0 items";
+  updateCartNavCount(count);
   const restaurant = cart && cart.restaurant_name;
   $("cartRestaurant").hidden = !restaurant;
   $("cartRestaurant").textContent = restaurant ? `From ${restaurant}` : "";
@@ -2429,11 +2591,13 @@ function bindSpeech() {
 // ---------- boot ----------
 function init() {
   updateThemeButton();
+  injectStructuredData();
   $("themeToggle").addEventListener("click", toggleTheme);
   setAuthMode("login");
   syncAllergenChips();
   bindAuth();
   bindBrowse();
+  bindStoreNav();
   bindChat();
   bindOrders();
   bindLocation();

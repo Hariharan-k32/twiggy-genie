@@ -3,59 +3,132 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Twiggy Genie — your AI food concierge. Diet-safe picks, instant cart previews and live order tracking.">
-<meta name="theme-color" content="#ff6b2c">
-<title>Twiggy Genie · AI food concierge</title>
+<title>Twiggy Genie · Diet-safe food ordering with an AI food concierge</title>
+<meta name="description" content="Order food from open restaurants in Bengaluru, Mumbai, Delhi, Hyderabad, Chennai and Pune. Twiggy Genie filters every menu for your diet and allergens, finds safe dishes with an AI concierge, builds your cart and tracks orders live.">
+<meta name="keywords" content="Twiggy Genie, food ordering, online food delivery, AI food concierge, diet safe food, allergy friendly restaurants, veg food delivery, group order, Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="author" content="Twiggy Genie">
+<meta name="application-name" content="Twiggy Genie">
+<meta name="theme-color" content="#ff5200">
+<link rel="canonical" href="/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Twiggy Genie">
+<meta property="og:title" content="Twiggy Genie · Diet-safe food ordering with an AI food concierge">
+<meta property="og:description" content="Browse open kitchens, search dishes, or ask Genie for picks that fit your diet and skip your allergens. Order in six Indian cities.">
+<meta property="og:image" content="/images/restaurant_south_indian.jpg">
+<meta property="og:locale" content="en_IN">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Twiggy Genie · Diet-safe food ordering">
+<meta name="twitter:description" content="Browse open kitchens, search dishes, or ask Genie for picks that fit your diet and skip your allergens.">
+<meta name="twitter:image" content="/images/restaurant_south_indian.jpg">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css?v=9">
-<script src="/app.js?v=9" defer></script>
+<link rel="manifest" href="/site.webmanifest">
+<link rel="preload" href="/fonts/jakarta-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css?v=10">
+<script src="/app.js?v=10" defer></script>
 </head>
-<body>
+<body class="auth-mode">
 <div id="toasts" class="toasts" aria-live="polite" aria-atomic="true"></div>
 
 <header class="topbar">
-  <a class="brand" href="/" aria-label="Twiggy Genie home">
-    <span class="brand-mark" aria-hidden="true">🧞</span>
-    <span class="brand-text"><strong>Twiggy Genie</strong><small>AI food concierge</small></span>
-  </a>
-  <div class="top-actions">
-    <span id="userChip" class="user-chip" hidden></span>
-    <button id="themeToggle" class="icon-btn" type="button" aria-label="Toggle dark mode" title="Toggle theme">🌙</button>
+  <div class="topbar-inner">
+    <a class="brand" href="/" aria-label="Twiggy Genie home">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="32" height="32" focusable="false">
+          <circle cx="16" cy="16" r="14" fill="#ff5200"></circle>
+          <path d="M7.5 17.2h17a8.5 8.5 0 0 1-17 0Z" fill="#fff"></path>
+          <path d="M12 12.4c-1.4-1.7 1.4-2.7 0-4.5M16.6 12.4c-1.4-1.7 1.4-2.7 0-4.5M21.2 12.4c-1.4-1.7 1.4-2.7 0-4.5" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round"></path>
+        </svg>
+      </span>
+      <span class="brand-text"><strong>Twiggy Genie</strong><small>AI food ordering</small></span>
+    </a>
+    <span class="topbar-divider" aria-hidden="true"></span>
+    <button id="headerLocation" class="header-location" type="button" aria-label="Change delivery city" title="Change delivery city">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z"></path><circle cx="12" cy="10" r="2.6"></circle></svg>
+      <span class="header-location-text"><strong id="headerCity">Bengaluru</strong><small>Change city</small></span>
+    </button>
+    <nav class="top-nav" aria-label="Store">
+      <button id="navSearch" class="top-link" type="button">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.2-3.2"></path></svg>
+        <span>Search</span>
+      </button>
+      <button id="navGroup" class="top-link" type="button">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="9" cy="8" r="3.2"></circle><path d="M3 20c.5-3.4 3-5 6-5s5.5 1.6 6 5"></path><path d="M16 5.4a3.2 3.2 0 0 1 0 5.8M18 15.3c2 .7 3 2.3 3 4.7"></path></svg>
+        <span>Group order</span>
+      </button>
+      <button id="navSaved" class="top-link" type="button">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 7a4.3 4.3 0 0 1 7.5 3c0 5.4-7.5 10-7.5 10Z"></path></svg>
+        <span>Saved</span>
+      </button>
+      <button id="navOrders" class="top-link" type="button">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2Z"></path><path d="M9 8h6M9 12h6M9 16h3"></path></svg>
+        <span>Orders</span>
+      </button>
+    </nav>
+    <div class="top-actions">
+      <span id="userChip" class="user-chip" hidden></span>
+      <button id="navCart" class="cart-btn" type="button" aria-label="Open cart">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5.5 8h13l1 12h-15l1-12Z"></path><path d="M9 8V6a3 3 0 0 1 6 0v2"></path></svg>
+        <span>Cart</span>
+        <b id="cartNavCount" class="cart-count" hidden>0</b>
+      </button>
+      <button id="themeToggle" class="icon-btn" type="button" aria-label="Toggle dark mode" title="Toggle theme">🌙</button>
+    </div>
   </div>
 </header>
 
+<noscript>
+  <div class="noscript-banner">
+    <strong>Twiggy Genie</strong> is an AI food ordering app for Bengaluru, Mumbai, Delhi, Hyderabad, Chennai and Pune.
+    Browse open restaurants, search dishes filtered for your diet and allergens, or chat with Genie to build a cart.
+    Every order is confirmed by you before it is placed. Enable JavaScript to browse menus and order.
+  </div>
+</noscript>
+
 <main id="authView" class="auth-shell">
-  <section class="hero">
-    <span class="hero-badge">✨ Your AI food concierge</span>
-    <h1>Craving something?<br><em>Just ask Genie.</em></h1>
-    <p class="hero-lead">Tell Genie what you feel like eating. It finds dishes that fit your diet, skips your allergens, and only places an order after you say yes.</p>
-    <ul class="hero-points">
-      <li>
-        <span class="hp-icon" aria-hidden="true">🥗</span>
-        <div><strong>Safe for your profile</strong><span>Veg, Jain, eggetarian or non-veg — allergens are filtered before you see a dish.</span></div>
-      </li>
-      <li>
-        <span class="hp-icon" aria-hidden="true">💬</span>
-        <div><strong>Chat like a local</strong><span>English, Hindi or Hinglish. Ask for spicy, cheap, quick or “surprise me”.</span></div>
-      </li>
-      <li>
-        <span class="hp-icon" aria-hidden="true">🛡️</span>
-        <div><strong>You stay in control</strong><span>Every order needs a cart preview and your explicit “yes”. Above ₹2,000, a second yes.</span></div>
-      </li>
-      <li>
-        <span class="hp-icon" aria-hidden="true">🛵</span>
-        <div><strong>Live order tracking</strong><span>Watch each order move from placed to delivered in real time.</span></div>
-      </li>
-    </ul>
-    <div class="hero-cities">
-      <span class="hero-cities-label">Serving 6 cities</span>
-      <ul class="city-strip" aria-label="Cities we serve">
-        <li>Bengaluru</li><li>Mumbai</li><li>Delhi</li><li>Hyderabad</li><li>Chennai</li><li>Pune</li>
+  <section class="hero auth-hero" aria-label="About Twiggy Genie">
+    <div class="auth-hero-inner">
+      <a class="auth-brand" href="/" aria-label="Twiggy Genie home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="32" height="32" focusable="false">
+            <circle cx="16" cy="16" r="14" fill="#ff5200"></circle>
+            <path d="M7.5 17.2h17a8.5 8.5 0 0 1-17 0Z" fill="#fff"></path>
+            <path d="M12 12.4c-1.4-1.7 1.4-2.7 0-4.5M16.6 12.4c-1.4-1.7 1.4-2.7 0-4.5M21.2 12.4c-1.4-1.7 1.4-2.7 0-4.5" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round"></path>
+          </svg>
+        </span>
+        <span>Twiggy Genie</span>
+      </a>
+      <span class="hero-badge">✦ Your AI food concierge</span>
+      <h1>Hungry?<br><em>Just ask Genie.</em></h1>
+      <p class="hero-lead">Tell Genie what you feel like eating. It finds dishes that fit your diet, skips your allergens, and only places an order after you say yes.</p>
+      <ul class="hero-points">
+        <li>
+          <span class="hp-icon" aria-hidden="true">🥗</span>
+          <div><strong>Safe for your profile</strong><span>Veg, Jain, eggetarian or non-veg — allergens are filtered before you see a dish.</span></div>
+        </li>
+        <li>
+          <span class="hp-icon" aria-hidden="true">💬</span>
+          <div><strong>Chat like a local</strong><span>English, Hindi or Hinglish. Ask for spicy, cheap, quick or “surprise me”.</span></div>
+        </li>
+        <li>
+          <span class="hp-icon" aria-hidden="true">🛡️</span>
+          <div><strong>You stay in control</strong><span>Every order needs a cart preview and your explicit “yes”. Above ₹2,000, a second yes.</span></div>
+        </li>
+        <li>
+          <span class="hp-icon" aria-hidden="true">🛵</span>
+          <div><strong>Live order tracking</strong><span>Watch each order move from placed to delivered in real time.</span></div>
+        </li>
       </ul>
+      <div class="hero-cities">
+        <span class="hero-cities-label">Serving 6 cities</span>
+        <ul class="city-strip" aria-label="Cities we serve">
+          <li>Bengaluru</li><li>Mumbai</li><li>Delhi</li><li>Hyderabad</li><li>Chennai</li><li>Pune</li>
+        </ul>
+      </div>
     </div>
   </section>
 
-  <section class="auth-card card">
+  <section class="auth-card card" aria-label="Log in or create an account">
     <div class="auth-tabs" id="authTabs" role="tablist" aria-label="Account">
       <button type="button" id="tabLogin" class="auth-tab is-active" role="tab" aria-selected="true">Log in</button>
       <button type="button" id="tabSignup" class="auth-tab" role="tab" aria-selected="false">Create account</button>
@@ -176,32 +249,70 @@
 </main>
 
 <main id="app" hidden>
-  <section class="workspace">
-    <div class="main-col">
-      <nav class="view-tabs" aria-label="Ordering views">
-        <button id="tabBrowse" class="view-tab is-active" type="button" aria-pressed="true">🍽️ Browse food</button>
-        <button id="tabChat" class="view-tab" type="button" aria-pressed="false">🧞 Ask Genie</button>
-      </nav>
+  <section class="store-hero" aria-label="Search and discover">
+    <div class="store-hero-inner">
+      <h1 id="heroTitle">Hungry, <span id="heroCity">Bengaluru?</span></h1>
+      <p class="store-hero-sub">Diet-safe dishes from open kitchens near you — or let Genie pick for you.</p>
+      <form id="browseSearchForm" class="hero-search" role="search">
+        <span class="browse-search-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.2-3.2"></path></svg>
+        </span>
+        <input id="browseSearch" type="search" placeholder="Search dishes or restaurants" maxlength="80" autocomplete="off" aria-label="Search dishes or restaurants">
+        <button id="browseSearchClear" class="icon-btn browse-clear" type="button" hidden aria-label="Clear search">✕</button>
+        <button id="browseSearchBtn" class="hero-search-go" type="submit" aria-label="Search" title="Search">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>
+        </button>
+        <button id="browseAskBtn" class="hero-ask" type="button">✦ <span>Ask Genie</span></button>
+      </form>
+    </div>
+  </section>
 
-      <section class="card browse-card" id="browseView" aria-label="Browse restaurants and dishes">
-        <header class="browse-head">
-          <div class="browse-heading">
-            <p class="browse-eyebrow">Restaurants &amp; menus</p>
-            <h2 id="browseTitle">Restaurants near you</h2>
-            <p id="browseSub" class="browse-sub">Loading open restaurants…</p>
-          </div>
-          <button id="browseAskBtn" class="btn ghost small" type="button">🧞 Ask Genie instead</button>
-        </header>
-        <form id="browseSearchForm" class="browse-search" role="search">
-          <span class="browse-search-icon" aria-hidden="true">🔍</span>
-          <input id="browseSearch" type="search" placeholder="Search a dish or restaurant, e.g. dosa, biryani" maxlength="80" autocomplete="off" aria-label="Search dishes or restaurants">
-          <button id="browseSearchClear" class="icon-btn browse-clear" type="button" hidden aria-label="Clear search">✕</button>
-          <button id="browseSearchBtn" class="btn primary small" type="submit">Search</button>
-        </form>
-        <div id="browseBody" class="browse-body" aria-live="polite"></div>
-      </section>
+  <div class="store-wrap">
+    <section class="pick" aria-label="Browse by craving">
+      <div class="pick-head">
+        <h2>What’s on your mind?</h2>
+      </div>
+      <div class="rail" id="categoryRail" aria-label="Dish categories">
+        <button type="button" class="choice" data-query="Dosa"><span class="choice-img"><img src="/images/dosa.jpg" alt="Dosa — representative image" width="88" height="88" loading="lazy"></span><span class="choice-label">Dosa</span></button>
+        <button type="button" class="choice" data-query="Paneer"><span class="choice-img"><img src="/images/paneer.jpg" alt="Paneer — representative image" width="88" height="88" loading="lazy"></span><span class="choice-label">Paneer</span></button>
+        <button type="button" class="choice" data-query="Noodles"><span class="choice-img"><img src="/images/dish_veg_hakka_noodles.jpg" alt="Noodles — representative image" width="88" height="88" loading="lazy"></span><span class="choice-label">Noodles</span></button>
+        <button type="button" class="choice" data-query="Pani Puri"><span class="choice-img"><img src="/images/dish_pani_puri.jpg" alt="Pani Puri — representative image" width="88" height="88" loading="lazy"></span><span class="choice-label">Pani Puri</span></button>
+        <button type="button" class="choice" data-query="Idli"><span class="choice-img"><img src="/images/idli.jpg" alt="Idli — representative image" width="88" height="88" loading="lazy"></span><span class="choice-label">Idli</span></button>
+        <button type="button" class="choice" data-query="Brownie"><span class="choice-img"><img src="/images/dish_chocolate_brownie.jpg" alt="Brownie — representative image" width="88" height="88" loading="lazy"></span><span class="choice-label">Brownie</span></button>
+        <button type="button" class="choice" data-query="Rolls"><span class="choice-img"><img src="/images/dish_chicken_kathi_roll.jpg" alt="Rolls — representative image" width="88" height="88" loading="lazy"></span><span class="choice-label">Rolls</span></button>
+        <button type="button" class="choice" data-query="Fried Rice"><span class="choice-img"><img src="/images/dish_schezwan_fried_rice.jpg" alt="Fried Rice — representative image" width="88" height="88" loading="lazy"></span><span class="choice-label">Fried Rice</span></button>
+        <button type="button" class="choice" data-query="Gulab Jamun"><span class="choice-img"><img src="/images/dessert.jpg" alt="Gulab Jamun — representative image" width="88" height="88" loading="lazy"></span><span class="choice-label">Gulab Jamun</span></button>
+        <button type="button" class="choice" data-query="Biryani"><span class="choice-img"><img src="/images/biryani_veg.jpg" alt="Biryani — representative image" width="88" height="88" loading="lazy"></span><span class="choice-label">Biryani</span></button>
+        <button type="button" class="choice" data-query="Burger"><span class="choice-img"><img src="/images/dish_veg_burger.jpg" alt="Burger — representative image" width="88" height="88" loading="lazy"></span><span class="choice-label">Burger</span></button>
+        <button type="button" class="choice" data-query="Chaat"><span class="choice-img"><img src="/images/chaat.jpg" alt="Chaat — representative image" width="88" height="88" loading="lazy"></span><span class="choice-label">Chaat</span></button>
+      </div>
+    </section>
 
-      <section class="card chat-card" id="chatView" hidden aria-label="Chat with Genie">
+    <section class="workspace" aria-label="Order food">
+      <div class="main-col">
+        <nav class="view-tabs" aria-label="Ordering views">
+          <button id="tabBrowse" class="view-tab is-active" type="button" aria-pressed="true">🍽️ Browse food</button>
+          <button id="tabChat" class="view-tab" type="button" aria-pressed="false">🧞 Ask Genie</button>
+        </nav>
+
+        <section class="card browse-card" id="browseView" aria-label="Browse restaurants and dishes">
+          <header class="browse-head">
+            <div class="browse-heading">
+              <p class="browse-eyebrow">Restaurants &amp; menus</p>
+              <h2 id="browseTitle">Top restaurants near you</h2>
+              <p id="browseSub" class="browse-sub">Loading open restaurants…</p>
+            </div>
+            <div class="browse-tools" id="browseTools" role="group" aria-label="Sort and filter restaurants">
+              <button type="button" class="sort-chip is-active" data-sort="recommended" aria-pressed="true">Recommended</button>
+              <button type="button" class="sort-chip" data-sort="rating" aria-pressed="false">Top rated</button>
+              <button type="button" class="sort-chip" data-sort="name" aria-pressed="false">A–Z</button>
+              <button type="button" class="sort-chip" data-filter="top" aria-pressed="false">4.5+ only</button>
+            </div>
+          </header>
+          <div id="browseBody" class="browse-body" aria-live="polite"></div>
+        </section>
+
+        <section class="card chat-card" id="chatView" hidden aria-label="Chat with Genie">
       <header class="chat-head">
         <div class="genie-avatar" aria-hidden="true">🧞</div>
         <div class="chat-id">
@@ -397,7 +508,16 @@
         </details>
       </nav>
     </aside>
-  </section>
+    </section>
+
+    <footer class="site-foot">
+      <div class="site-foot-brand">
+        <strong>Twiggy Genie</strong>
+        <p>Diet-safe food ordering with a Genie that checks every dish against your profile before you see it.</p>
+      </div>
+      <p class="site-foot-note">Serving Bengaluru, Mumbai, Delhi, Hyderabad, Chennai and Pune. Menus are filtered for your diet and allergens before you see them, and every order needs your explicit yes. Food photos are representative images.</p>
+    </footer>
+  </div>
 </main>
 </body>
 </html>

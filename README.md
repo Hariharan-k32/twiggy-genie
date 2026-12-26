@@ -57,6 +57,35 @@ removes sleeping entirely. Note Render's free plan includes 750 instance-hours p
 workspace: one always-on service uses 744 hours in a 31-day month, so keep this Render workspace
 to this single free service through January.
 
+## Get found on search engines (free)
+
+The app ships everything a crawler needs without a paid SEO service:
+
+- `GET /robots.txt` (allows the storefront, blocks `/api/`, `/mcp` and `/g/`, points to the sitemap)
+- `GET /sitemap.xml` (absolute URLs built from `BASE_URL` / `RENDER_EXTERNAL_URL`)
+- Canonical `Link` response header and `<link rel="canonical">` on the HTML
+- Title, meta description/keywords, Open Graph and Twitter cards
+- JSON-LD (`WebSite`, `Organization`, `WebApplication`) injected by `app.js` at runtime, so the HTML
+  stays free of external URLs and inline scripts under the strict CSP
+- `GET /site.webmanifest` and a `<noscript>` description of the service
+- IndexNow ownership key at `/<key>.txt` (the key is public, not a secret)
+
+After a deploy, tell search engines about the site once:
+
+1. Google Search Console (`https://search.google.com/search-console`): add the URL-prefix property
+   `https://twiggy-genie-k32.onrender.com/`, verify it with the HTML tag or DNS record (needs your
+   own Google account), then submit `https://twiggy-genie-k32.onrender.com/sitemap.xml`.
+2. Bing Webmaster Tools (`https://www.bing.com/webmasters`): import from Search Console or verify
+   the site; Bing also feeds DuckDuckGo and other partners. Submitting `sitemap.xml` is optional.
+3. The IndexNow key is served for Bing/Yandex-style instant indexing. The HTML is static, so ping
+   the homepage after a notable content change:
+
+       curl -X POST https://api.indexnow.org/indexnow -H 'Content-Type: application/json' \
+         -d '{"host":"twiggy-genie-k32.onrender.com","key":"9f3b7c2e5a1d4e6f8b0c2d4e6f8a1b3c","urlList":["https://twiggy-genie-k32.onrender.com/"]}'
+
+Sitemap submission is a one-time free step that needs access to the owner's Google/Bing account;
+nothing else needs a paid plan.
+
 ## Test token
     curl -X POST $BASE_URL/api/eval/token -H 'Content-Type: application/json' \
       -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'

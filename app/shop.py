@@ -685,13 +685,22 @@ def list_restaurants(user_id: int) -> list[dict]:
     rows = db.all_rows("SELECT id, name, cuisine, rating, city, is_open, open_hours, image "
                        "FROM restaurants WHERE city=? ORDER BY rating DESC", user["city"])
     counts: dict[str, int] = {}
+    min_prices: dict[str, int] = {}
+    etas: dict[str, int] = {}
     for dish in db.all_rows(DISH_SQL + " WHERE r.city=?", user["city"]):
-        if not _blocked(user, dish):
-            counts[dish["restaurant_id"]] = counts.get(dish["restaurant_id"], 0) + 1
+        if _blocked(user, dish):
+            continue
+        rid = dish["restaurant_id"]
+        counts[rid] = counts.get(rid, 0) + 1
+        min_prices[rid] = min(min_prices.get(rid, dish["price"]), dish["price"])
+        eta = eta_minutes(dish["prep_minutes"], dish["lat"], dish["lng"], user["lat"], user["lng"])
+        etas[rid] = min(etas.get(rid, eta), eta)
     return [{"restaurant_id": r["id"], "name": r["name"], "cuisine": r["cuisine"],
              "rating": r["rating"], "city": r["city"],
              "image": restaurant_image(r["cuisine"], r["image"]),
-             "safe_dish_count": counts.get(r["id"], 0)}
+             "safe_dish_count": counts.get(r["id"], 0),
+             "min_price": min_prices.get(r["id"]),
+             "eta_minutes": etas.get(r["id"])}
             for r in rows if is_open(r["is_open"], r["open_hours"])]
 
 

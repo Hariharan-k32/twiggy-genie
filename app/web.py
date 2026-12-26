@@ -1,8 +1,10 @@
 """Routes for the Genie web app: chat stream, cart, live order tracking, static files."""
 import asyncio
 import json
+import os
 import re
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 
 from starlette.requests import Request
@@ -16,6 +18,23 @@ from app.rules import ShopError
 WEB = Path(__file__).resolve().parent.parent / "web"
 FILES = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css",
          "/favicon.svg": "favicon.svg"}
+# Public site URL used by robots.txt, sitemap.xml, the canonical Link header and IndexNow.
+PUBLIC_URL = (os.getenv("BASE_URL") or os.getenv("RENDER_EXTERNAL_URL")
+              or "https://twiggy-genie-k32.onrender.com").rstrip("/")
+# Public ownership key for IndexNow (not a secret; served at /<key>.txt).
+INDEXNOW_KEY = "9f3b7c2e5a1d4e6f8b0c2d4e6f8a1b3c"
+FONT_NAMES = {"jakarta-latin.woff2", "jakarta-latin-ext.woff2"}
+
+# Search engines and AI crawlers get everything they need without running JavaScript.
+ROBOTS_TXT = (
+    "User-agent: *\n"
+    "Allow: /\n"
+    "Disallow: /api/\n"
+    "Disallow: /mcp\n"
+    "Disallow: /g/\n"
+    "\n"
+    f"Sitemap: {PUBLIC_URL}/sitemap.xml\n"
+)
 
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -54,8 +73,65 @@ def _has_model_busy(error: BaseException) -> bool:
 async def static(request: Request):
     # Always revalidate the single-page app and its assets so a cached app.js/style.css
     # can never be mixed with new HTML after a deploy.
-    return FileResponse(WEB / FILES[request.url.path],
-                        headers={"Cache-Control": "no-store, max-age=0"})
+    path = request.url.path
+    headers = {"Cache-Control": "no-store, max-age=0"}
+    if path == "/":
+        headers["Link"] = f'<{PUBLIC_URL}/>; rel="canonical"'
+    return FileResponse(WEB / FILES[path], headers=headers)
+
+
+async def robots_txt(request: Request):
+    return Response(ROBOTS_TXT, media_type="text/plain; charset=utf-8",
+                    headers={"Cache-Control": "public, max-age=3600"})
+
+
+async def sitemap_xml(request: Request):
+    today = datetime.now(timezone.utc).date().isoformat()
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        "  <url>\n"
+        f"    <loc>{PUBLIC_URL}/</loc>\n"
+        f"    <lastmod>{today}</lastmod>\n"
+        "    <changefreq>daily</changefreq>\n"
+        "    <priority>1.0</priority>\n"
+        "  </url>\n"
+        "</urlset>\n"
+    )
+    return Response(body, media_type="application/xml; charset=utf-8",
+                    headers={"Cache-Control": "public, max-age=3600"})
+
+
+async def web_manifest(request: Request):
+    data = {
+        "name": "Twiggy Genie — AI food ordering",
+        "short_name": "Twiggy Genie",
+        "description": "Diet-safe food ordering with an AI food concierge across six Indian cities.",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#ffffff",
+        "theme_color": "#ff5200",
+        "icons": [{"src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}],
+    }
+    return JSONResponse(data, media_type="application/manifest+json",
+                        headers={"Cache-Control": "public, max-age=3600"})
+
+
+async def font_file(request: Request):
+    name = request.path_params["filename"]
+    if name not in FONT_NAMES:
+        return JSONResponse({"error": "not found"}, 404)
+    path = WEB / "fonts" / name
+    if not path.is_file():
+        return JSONResponse({"error": "not found"}, 404)
+    return FileResponse(path, media_type="font/woff2",
+                        headers={"Cache-Control": "public, max-age=604800"})
+
+
+async def indexnow_key(request: Request):
+    return Response(INDEXNOW_KEY, media_type="text/plain; charset=utf-8",
+                    headers={"Cache-Control": "public, max-age=3600"})
 
 
 IMAGE_NAME = re.compile(r"^[a-z0-9_]+\.(?:jpg|jpeg|png|svg)$")
@@ -552,6 +628,11 @@ def register(mcp) -> None:
     for path in FILES:
         mcp.custom_route(path, methods=["GET"])(static)
     mcp.custom_route("/healthz", methods=["GET"])(health)
+    mcp.custom_route("/robots.txt", methods=["GET"])(robots_txt)
+    mcp.custom_route("/sitemap.xml", methods=["GET"])(sitemap_xml)
+    mcp.custom_route("/site.webmanifest", methods=["GET"])(web_manifest)
+    mcp.custom_route("/fonts/{filename}", methods=["GET"])(font_file)
+    mcp.custom_route(f"/{INDEXNOW_KEY}.txt", methods=["GET"])(indexnow_key)
     mcp.custom_route("/images/{filename}", methods=["GET"])(image_file)
     mcp.custom_route("/api/me", methods=["GET"])(me)
     mcp.custom_route("/api/location", methods=["POST"])(location)
